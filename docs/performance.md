@@ -129,3 +129,20 @@ samples tracks and checks delivery counts, handoff history and the 5,000-track
 limit. It forces garbage collection once a minute to report live heap.
 It omits HTTP, encoding, database writes, Discord and external providers.
 Use the deployment host for the full-service ARM64 checks.
+
+### Community exercise results
+
+Both runs completed 900 batches in 15 minutes, with 5,000 tracks and one
+application goroutine at completion. The Linux process figures use
+`getrusage` on the compiled child, including user and system CPU time and
+maximum resident set size. Each row is one run on the same AMD64 machine
+with four Go processors. Build time is excluded.
+
+| Track storage | CPU seconds | Peak RSS | Final file descriptors |
+| --- | ---: | ---: | ---: |
+| Previous slice implementation | 11.09 | 256.7 MiB | 6 |
+| Bounded circular buffer | 9.87 | 188.6 MiB | 6 |
+
+Peak RSS was 26.5% lower in the second run. Go heap growth while the track
+window fills is expected. These results describe the synthetic pipeline only.
+Use the [release checklist](release-readiness.md) for deployment acceptance.

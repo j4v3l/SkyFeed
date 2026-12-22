@@ -17,11 +17,16 @@ enrichment stay off the ingest critical path.
 | --- | --- |
 | **Primary source** | Local readsb JSON (`/data`) |
 | **Optional fallback** | [airplanes.live](https://airplanes.live) point query around a *public* airport reference |
-| **Enrichment** | Opt-in adsb.lol / ADSBDB (callsigns & public positions only) |
+| **Enrichment** | adsb.lol and plane-alert-db enabled in the example, ADSBDB opt-in. See [provider access and attribution](docs/providers.md). |
 | **Deploy** | Docker Compose (Pi/ARM64 + amd64) or Nix / NixOS flake |
 | **Privacy** | No Message Content intent; health/metrics omit private coordinates |
 
 Public policy pages: [Terms](https://j4v3l.github.io/SkyFeed/legal/terms/) · [Privacy](https://j4v3l.github.io/SkyFeed/legal/privacy/)
+
+The [v0.1.3 preview](docs/releases/v0.1.3.md) is the latest published image.
+The [roadmap](docs/roadmap.md) lists the eight additions on `dev`, including
+private dashboards and watch previews. Check [upgrade and rollback](docs/release-readiness.md)
+before migrating an existing installation.
 
 ## Table of contents
 
@@ -44,10 +49,10 @@ Raspberry Pi use a **64-bit ARM64** OS.
 In the [Discord Developer Portal](https://discord.com/developers/applications),
 install the app with the `bot` and `applications.commands` scopes. Grant only
 View Channels, Send Messages, Embed Links, Read Message History, Moderate
-Members, Kick Members, and Ban Members; add Attach Files only if bounded report
-attachments are enabled. Do **not** grant Administrator or Manage Roles, and do
-**not** enable Message Content. Place the SkyFeed bot role above every member
-role it may moderate.
+Members, Kick Members, and Ban Members as needed. Add Manage Messages for
+message deletion and Attach Files for track images. Leave Administrator,
+Manage Roles and the Message Content intent disabled. Place the SkyFeed bot
+role above every member role it may moderate.
 
 For a new Linux Compose installation on `dev`, install the `acl` package if
 needed. In Bash, save the token without putting it in shell history.
@@ -68,7 +73,7 @@ Edit `.env` locally. Use a stable receiver IP or ordinary LAN DNS hostname and
 leave the base URL ending in `/data`; do not assume `.local` mDNS works in the
 CGO-disabled image.
 
-The example profile enables only the local `readsb` source. Append
+The example profile uses only `readsb` for live aircraft. Append
 `airplanes-live` only after confirming its current availability and terms. KPBI
 is the initial public weather/activity center. Discord, structured logs, health
 JSON, and metrics expose only the airport code (`KPBI`), never the configured
@@ -329,10 +334,11 @@ later runs multiple active application replicas with shared leadership.
 | `readsb` | Primary | Local receiver JSON (`/data/aircraft.json`, `receiver.json`, `stats.json`). Supplies receiver metadata and statistics. |
 | `airplanes-live` | Ordered fallback | Point query around the configured public airport center when readsb aircraft data is unavailable. Never merged into readsb snapshots. |
 
-airplanes.live is a non-commercial community feed with no SLA. SkyFeed enforces
-its client-side rate limit of one request per second and caps the configured
-radius at 250 NM. Use only for non-commercial SkyFeed operation and confirm the
-current provider terms before production use.
+Confirm [Airplanes.live access](https://airplanes.live/api-plans/) from
+the host running SkyFeed. This client does not send an API key. Keep readsb
+as your only aircraft source if your access requires one. SkyFeed limits point
+requests to one per second and caps the configured radius at 250 NM. Review
+[provider requirements](docs/providers.md) before enabling fallback.
 
 When airplanes.live is active, Discord and logs identify the public center by
 airport code only (for example `KPBI`). Center latitude and longitude exist
@@ -529,7 +535,9 @@ for the full `.env` → NixOS mapping, permissions, and module options.
 
 ## ADSBDB data-use notice
 
-ADSBDB is opt-in and presentation-only. Route enrichment is independently off
+ADSBDB is opt-in and presentation-only. Its
+[route data credits](https://github.com/mrjackwills/adsbdb#readme) specify
+separate permissions. Route enrichment is independently off
 by default. The software license and underlying dataset rights are separate;
 confirm the intended private/public Discord use before enabling routes. ADSBDB
 route data is transient, attributed when shown, excluded from exports,

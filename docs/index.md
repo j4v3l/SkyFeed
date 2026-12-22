@@ -15,6 +15,9 @@ receiver and optional administrator-invited community feeders.
 - [Nix and NixOS](nix.md)
 - [Project status](project-status.md)
 - [Roadmap](roadmap.md)
+- [Release readiness](release-readiness.md)
+- [Performance evidence](performance.md)
+- [Provider access and attribution](providers.md)
 - [Terms of Service](legal/terms.md)
 - [Privacy Policy](legal/privacy.md)
 

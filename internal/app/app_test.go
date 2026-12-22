@@ -162,7 +162,7 @@ func TestPrivacyDisclosureNamesTransientTracksAndProviderSpecificRetention(t *te
 	for _, value := range disclosure.Retention {
 		wording += value.Category + ": " + value.Period + "\n"
 	}
-	for _, expected := range []string{"track points expire after 15 minutes", "Feeder handoffs", "sample coverage", "quiet hours", "route values are never stored in SQLite", "source-labeled catalog"} {
+	for _, expected := range []string{"track points expire after 15 minutes", "Feeder handoffs", "sample coverage", "dashboard filters", "quiet hours", "route values are never stored in SQLite", "source-labeled catalog"} {
 		if !strings.Contains(wording, expected) {
 			t.Fatalf("retention wording %q missing %q", wording, expected)
 		}
@@ -238,5 +238,26 @@ func TestLocalReadinessIsIndependentOfCommunityHealth(t *testing.T) {
 	publishLocal(healthy)
 	if !manager.Publish("north", offline) || !status.View(now).Ready || status.View(now).Components["aircraft_source"].Status != "healthy" {
 		t.Fatal("remote outage changed local source status")
+	}
+}
+
+func TestPrivacyDisclosureLabelsOnlyConfiguredData(t *testing.T) {
+	cfg := config.Config{ADSBDB: config.ADSBDB{Enabled: true}, PlaneAlert: config.PlaneAlert{Enabled: true}}
+	joined := func() string {
+		var text string
+		for _, credit := range privacyDisclosure(cfg).Attribution {
+			text += credit.Notice + "\n"
+		}
+		return text
+	}
+	text := joined()
+	if !strings.Contains(text, "ODbL") || !strings.Contains(text, "DbCL") || strings.Contains(text, "David Taylor") {
+		t.Fatal(text)
+	}
+	cfg.ADSBDB.RouteEnabled = true
+	cfg.PlaneAlert.URL = "https://operator.invalid/private.csv"
+	text = joined()
+	if !strings.Contains(text, "David Taylor and Jim Mason") || !strings.Contains(text, "Custom aircraft reference") || strings.Contains(text, "DbCL") || strings.Contains(text, "operator.invalid") {
+		t.Fatal(text)
 	}
 }
