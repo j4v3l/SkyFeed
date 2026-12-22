@@ -82,7 +82,7 @@ func Run(ctx context.Context, config RuntimeConfig, client *Client, logger *slog
 				case pending = <-latest:
 				}
 				// Collapse an outage burst to the newest observation. The current
-				// signed delivery still retries to completion before this drain.
+				// signed delivery retries until acknowledged or expired.
 				for draining := true; draining; {
 					select {
 					case pending = <-latest:
@@ -94,7 +94,7 @@ func Run(ctx context.Context, config RuntimeConfig, client *Client, logger *slog
 			sendContext, cancel := context.WithTimeout(groupContext, 12*time.Second)
 			err := client.Send(sendContext, pending)
 			cancel()
-			if err == nil {
+			if err == nil || errors.Is(err, errDeliveryExpired) {
 				pending = nil
 				backoff = time.Second
 				continue

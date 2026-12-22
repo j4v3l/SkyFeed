@@ -16,6 +16,12 @@
 
 ## Receiver and aircraft-source failures
 
+The local source drives process readiness and source metrics. A community
+agent that stops reporting for two minutes appears offline and drops out of
+live views until a fresh delivery arrives. Agent retries retain the original
+signature until the delivery expires, then resume with the latest queued sample.
+After an outage, use `/feeders test` to check the last accepted delivery.
+
 SkyFeed retains the last good snapshot, marks each source independently, and
 does not replace state with empty, malformed, non-2xx, or oversized payloads.
 An aircraft-source outage emits one high-priority alert; recovery requires two

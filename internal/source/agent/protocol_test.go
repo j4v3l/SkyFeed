@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -271,6 +272,25 @@ func TestIngressEnrollmentPublicationDuplicateAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Retry after a lost acknowledgement. Observers must run only once.
+	original, _ := manager.Feeder(credential.FeederID)
+	retryPayload, err := EncodeSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := SignEnvelope(credential.PrivateKey, credential.FeederID, stored.LastSequence, now, retryPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryBody, _ := json.Marshal(retry)
+	var ack struct{ Accepted, Duplicate bool }
+	if err := client.post(ctx, "/v1/agent/snapshots", retryBody, &ack); err != nil || !ack.Accepted || !ack.Duplicate {
+		t.Fatalf("duplicate acknowledgement = %+v, err=%v", ack, err)
+	}
+	if current, _ := manager.Feeder(credential.FeederID); current != original {
+		t.Fatal("duplicate snapshot refreshed the publication")
+	}
+
 	alteredSnapshot := *snapshot
 	alteredSnapshot.Aircraft = []domain.Aircraft{{ICAO: "ABC123", Callsign: "ALTERED"}}
 	payload, _ := EncodeSnapshot(&alteredSnapshot)
@@ -381,5 +401,64 @@ func BenchmarkAgentIngressOneThousandAircraft(b *testing.B) {
 		if result := ingress.process(ctx, decoder, envelope); result.err != nil {
 			b.Fatal(result.err)
 		}
+	}
+}
+
+func TestAgentResumesWithFreshDataAfterOutage(t *testing.T) {
+	now := time.Now().UTC()
+	deliveries := make(chan SignedEnvelope, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var envelope SignedEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		deliveries <- envelope
+		if envelope.Sequence == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"accepted":true}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	public, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.credential = Credentials{FeederID: "north", PrivateKey: key}
+	client.now = func() time.Time { return now }
+	stale := &domain.Snapshot{FetchedAt: now, Aircraft: []domain.Aircraft{{ICAO: "ABC123"}}}
+	if err := client.Send(t.Context(), stale); err == nil {
+		t.Fatal("expected transient error")
+	}
+	now = now.Add(DefaultMaxClockSkew + time.Second)
+	if err := client.Send(t.Context(), stale); !errors.Is(err, errDeliveryExpired) {
+		t.Fatalf("expired retry = %v", err)
+	}
+	fresh := &domain.Snapshot{FetchedAt: now, Aircraft: []domain.Aircraft{{ICAO: "DEF456"}}}
+	if err := client.Send(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	if len(deliveries) != 2 {
+		t.Fatalf("got %d network requests, want 2", len(deliveries))
+	}
+	<-deliveries
+	last := <-deliveries
+	if _, err := VerifyEnvelope(public, last, now, DefaultMaxClockSkew); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeSnapshot(last.FeederID, last.Payload, now)
+	if err != nil || last.Sequence != 2 || len(decoded.Aircraft) != 1 || decoded.Aircraft[0].ICAO != "DEF456" {
+		t.Fatalf("recovered delivery sequence=%d, snapshot=%+v, err=%v", last.Sequence, decoded, err)
+	}
+	saved, err := client.LoadCredentials()
+	if err != nil || saved.Sequence != last.Sequence {
+		t.Fatalf("saved sequence=%d, err=%v", saved.Sequence, err)
 	}
 }

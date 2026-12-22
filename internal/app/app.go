@@ -115,7 +115,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		fingerprints := make([]string, 0, len(recent))
 		for _, event := range recent {
-			fingerprints = append(fingerprints, event.Kind)
+			if event.FeederID == domain.FeederLocal || event.FeederID == "" {
+				fingerprints = append(fingerprints, event.Kind)
+			}
 		}
 		feederMonitor.Restore(fingerprints)
 	}
@@ -227,18 +229,6 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	discoveryTracker := enrichment.NewDiscoveryTracker()
 	feederManager.SetPublishObserver(func(feederID domain.FeederID, snapshot *domain.Snapshot) {
-		age := time.Duration(0)
-		if !snapshot.FetchedAt.IsZero() {
-			age = time.Since(snapshot.FetchedAt)
-		}
-		metrics.ObserveSnapshot(len(snapshot.Aircraft), age)
-		metrics.SetActiveAircraftProvider(snapshot.ActiveProvider)
-		metrics.SetSourceHealth(snapshot.Health)
-		healthState.SetComponent("aircraft_source", string(snapshot.Health.Aircraft.Status), sourceHealthMessage(snapshot.Health.Aircraft))
-		healthState.SetComponent("receiver_source", string(snapshot.Health.Receiver.Status), sourceHealthMessage(snapshot.Health.Receiver))
-		healthState.SetComponent("stats_source", string(snapshot.Health.Stats.Status), sourceHealthMessage(snapshot.Health.Stats))
-		sourceKnown.Store(sourcesInitialized(snapshot.Health))
-		setReadiness()
 		feederMonitorsMu.Lock()
 		monitor := feederMonitors[feederID]
 		if monitor == nil {
@@ -257,12 +247,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				_ = persistence.Enqueue(storage.WriteEvent{Kind: storage.WriteFeederEvent, Feeder: storage.FeederEvent{GuildID: cfg.Discord.GuildID, FeederID: feederID, Kind: alert.ConditionFingerprint, Status: alert.Title, Detail: alert.Description, Occurred: alert.ObservedAt}})
 			}
 		}
+		if feederID != domain.FeederLocal && (snapshot.Health.Aircraft.Status == domain.HealthOffline || snapshot.Health.Aircraft.Status == domain.HealthStale) {
+			return
+		}
 		fetched := snapshot.FetchedAt.UnixNano()
 		lastAircraftFetchMu.Lock()
 		previousFetch := lastAircraftFetch[feederID]
 		lastAircraftFetch[feederID] = fetched
 		lastAircraftFetchMu.Unlock()
-		if fetched == 0 || previousFetch == fetched {
+		if snapshot.FetchedAt.IsZero() || previousFetch == fetched {
 			return
 		}
 		rulesStarted := time.Now()
@@ -323,9 +316,10 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 		}
 	})
-	engine := state.NewEngine(func(snapshot *domain.Snapshot) {
-		feederManager.Publish(domain.FeederLocal, snapshot)
-	})
+	engine := state.NewEngine(localPublisher(feederManager, metrics, healthState, func(initialized bool) {
+		sourceKnown.Store(initialized)
+		setReadiness()
+	}))
 	feederManager.SetAggregateObserver(func(snapshot *domain.Snapshot) {
 		trackStore.Observe(snapshot)
 		if snapshot == nil || snapshot.FetchedAt.IsZero() {
