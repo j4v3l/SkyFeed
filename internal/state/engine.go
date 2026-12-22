@@ -397,6 +397,18 @@ func (engine *Engine) store(snapshot *domain.Snapshot) {
 }
 
 func successHealth(previous domain.SourceHealth, attemptedAt, generatedAt time.Time, interval time.Duration) domain.SourceHealth {
+	status, errorClass := SourceFreshness(attemptedAt, generatedAt, interval)
+	return domain.SourceHealth{
+		Provider:    previous.Provider,
+		Status:      status,
+		LastAttempt: attemptedAt,
+		LastSuccess: attemptedAt,
+		ErrorClass:  errorClass,
+	}
+}
+
+// SourceFreshness applies the same timestamp checks to live polls and diagnostics.
+func SourceFreshness(attemptedAt, generatedAt time.Time, interval time.Duration) (domain.HealthStatus, string) {
 	status := domain.HealthHealthy
 	errorClass := ""
 	if !generatedAt.IsZero() {
@@ -410,13 +422,7 @@ func successHealth(previous domain.SourceHealth, attemptedAt, generatedAt time.T
 			errorClass = "source_data_stale"
 		}
 	}
-	return domain.SourceHealth{
-		Provider:    previous.Provider,
-		Status:      status,
-		LastAttempt: attemptedAt,
-		LastSuccess: attemptedAt,
-		ErrorClass:  errorClass,
-	}
+	return status, errorClass
 }
 
 func failureHealth(previous domain.SourceHealth, err error, attemptedAt time.Time, interval time.Duration) domain.SourceHealth {

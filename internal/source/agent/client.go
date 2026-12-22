@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/secretfile"
 )
 
 const credentialFileName = "credentials.json"
@@ -132,12 +133,9 @@ func (client *Client) Enroll(ctx context.Context, token string) (Credentials, er
 }
 
 func (client *Client) LoadCredentials() (Credentials, error) {
-	data, err := os.ReadFile(filepath.Join(client.stateDir, credentialFileName))
+	data, err := secretfile.Read(filepath.Join(client.stateDir, credentialFileName), 8<<10)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read agent credentials: %w", err)
-	}
-	if len(data) > 8<<10 {
-		return Credentials{}, errors.New("agent credential file is oversized")
 	}
 	var credential Credentials
 	if err := json.Unmarshal(data, &credential); err != nil {

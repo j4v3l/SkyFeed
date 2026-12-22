@@ -2,6 +2,8 @@ package health
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,10 +13,10 @@ import (
 
 const maxHealthBodyBytes = 16 << 10
 
-func Check(ctx context.Context, address string) error {
+func requestHealth(ctx context.Context, address string) (*http.Response, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return fmt.Errorf("parse health address: %w", err)
+		return nil, fmt.Errorf("parse health address: %w", err)
 	}
 	switch host {
 	case "", "0.0.0.0", "::":
@@ -28,11 +30,43 @@ func Check(ctx context.Context, address string) error {
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return fmt.Errorf("create health request: %w", err)
+		return nil, fmt.Errorf("create health request: %w", err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("health request: %w", err)
+		return nil, fmt.Errorf("health request: %w", err)
+	}
+	return response, nil
+}
+
+// Inspect validates the running service's health document. Discard component
+// details, hostnames and any unrecognized values at the HTTP boundary.
+func Inspect(ctx context.Context, address string) (live, ready, healthy bool, err error) {
+	response, err := requestHealth(ctx, address)
+	if err != nil {
+		return false, false, false, err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxHealthBodyBytes+1))
+	if err != nil || len(data) > maxHealthBodyBytes || (response.StatusCode != http.StatusOK && response.StatusCode != http.StatusServiceUnavailable) {
+		return false, false, false, errors.New("unexpected health response")
+	}
+	var state struct {
+		Status string `json:"status"`
+		Live   *bool  `json:"live"`
+		Ready  *bool  `json:"ready"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil || state.Live == nil || state.Ready == nil || state.Status == "" {
+		return false, false, false, errors.New("invalid health document")
+	}
+	return *state.Live, *state.Ready, state.Status == "healthy" && response.StatusCode == http.StatusOK, nil
+}
+
+func Check(ctx context.Context, address string) error {
+	response, err := requestHealth(ctx, address)
+	if err != nil {
+		return err
 	}
 	defer response.Body.Close()
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxHealthBodyBytes)); err != nil {
