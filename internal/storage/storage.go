@@ -9,6 +9,7 @@ import (
 )
 
 var (
+	ErrFeederLimit       = errors.New("community feeder limit reached")
 	ErrEnrollmentInvalid = errors.New("feeder enrollment is invalid, expired, consumed, or revoked")
 	ErrSequenceRejected  = errors.New("feeder sequence was rejected")
 )
@@ -196,6 +197,7 @@ type Repository interface {
 	UpsertFeeder(context.Context, Feeder) error
 	Feeder(context.Context, domain.FeederID) (Feeder, error)
 	Feeders(context.Context, uint64, int) ([]Feeder, error)
+	CreateInvitedFeeder(context.Context, Feeder, FeederEnrollment, int) error
 	CreateFeederEnrollment(context.Context, FeederEnrollment) error
 	ConsumeFeederEnrollment(context.Context, []byte, []byte, time.Time) (Feeder, error)
 	RevokeFeeder(context.Context, domain.FeederID, time.Time) error

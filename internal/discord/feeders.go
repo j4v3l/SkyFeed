@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -43,15 +44,17 @@ func (router *Router) handleFeeders(request CommandRequest, responder Interactio
 		return responder.CreateMessage(errorMessage("Feeder records are temporarily unavailable."))
 	}
 	if request.Subcommand == "list" {
-		return router.listFeeders(ctx, request, responder)
+		return router.listFeeders(ctx, request, responder, viewFeedersList)
 	}
 	if request.Subcommand == "show" {
 		return router.showFeeder(ctx, request, responder, false)
 	}
 	if !(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "admin") {
-		return responder.CreateMessage(errorMessage("A configured Admin role plus Manage Server permission is required to change feeders."))
+		return responder.CreateMessage(errorMessage("A configured Admin role plus Manage Server permission is required for this feeder action."))
 	}
 	switch request.Subcommand {
+	case "reliability":
+		return router.listFeeders(ctx, request, responder, viewFeederReliability)
 	case "invite":
 		return router.inviteFeeder(ctx, request, responder)
 	case "rename", "set-area", "set-weather-station", "enable", "disable", "set-default", "rotate", "revoke", "test":
@@ -61,11 +64,11 @@ func (router *Router) handleFeeders(request CommandRequest, responder Interactio
 	}
 }
 
-func (router *Router) listFeeders(ctx context.Context, request CommandRequest, responder InteractionResponder) error {
+func (router *Router) listFeeders(ctx context.Context, request CommandRequest, responder InteractionResponder, view string) error {
 	if _, err := router.repository.Feeders(ctx, request.GuildID, 1); err != nil {
 		return responder.CreateMessage(errorMessage("Approved feeders could not be loaded."))
 	}
-	session, err := router.newStoredListSession(request, viewFeedersList)
+	session, err := router.newStoredListSession(request, view)
 	if err != nil {
 		return responder.CreateMessage(errorMessage(err.Error()))
 	}
@@ -143,19 +146,6 @@ func (router *Router) inviteFeeder(ctx context.Context, request CommandRequest, 
 	if !router.feederAdmin.Enabled || router.feederAdmin.PublicURL == "" {
 		return responder.CreateMessage(errorMessage("Community feeder ingress is disabled. Configure a private HTTPS ingress before creating invitations."))
 	}
-	feeders, err := router.repository.Feeders(ctx, request.GuildID, router.feederAdmin.MaxFeeders+1)
-	if err != nil {
-		return responder.CreateMessage(errorMessage("The feeder limit could not be checked."))
-	}
-	remoteCount := 0
-	for _, feeder := range feeders {
-		if feeder.Descriptor.SourceKind == domain.FeederSourceAgent {
-			remoteCount++
-		}
-	}
-	if remoteCount >= router.feederAdmin.MaxFeeders {
-		return responder.CreateMessage(errorMessage("This server has reached its configured community feeder limit."))
-	}
 	name, nameErr := domain.NormalizeFeederDisplayName(request.Strings["name"])
 	area := strings.TrimSpace(request.Strings["area"])
 	if nameErr != nil || area == "" || len(area) > 80 {
@@ -176,14 +166,7 @@ func (router *Router) inviteFeeder(ctx context.Context, request CommandRequest, 
 	feeder := storage.Feeder{GuildID: request.GuildID, OwnerUserID: request.IDs["owner"], Descriptor: domain.FeederDescriptor{
 		ID: id, DisplayName: name, PublicArea: area, AirportICAO: airport, SourceKind: domain.FeederSourceAgent, Enabled: true,
 	}}
-	if err := router.repository.UpsertFeeder(ctx, feeder); err != nil {
-		return responder.CreateMessage(errorMessage("The feeder record could not be created."))
-	}
-	if registry, ok := router.snapshots.(FeederRegistry); ok {
-		_ = registry.Register(feeder.Descriptor)
-	}
-	router.notifyFeederChanged(feeder.Descriptor)
-	return router.createInvitation(ctx, feeder, responder)
+	return router.createInvitation(ctx, feeder, true, responder)
 }
 
 func (router *Router) mutateFeeder(ctx context.Context, request CommandRequest, responder InteractionResponder) error {
@@ -262,7 +245,7 @@ func (router *Router) mutateFeeder(ctx context.Context, request CommandRequest, 
 			_ = registry.Register(feeder.Descriptor)
 		}
 		router.notifyFeederChanged(feeder.Descriptor)
-		return router.createInvitation(ctx, feeder, responder)
+		return router.createInvitation(ctx, feeder, false, responder)
 	case "revoke":
 		if feeder.Descriptor.SourceKind != domain.FeederSourceAgent {
 			return responder.CreateMessage(errorMessage("The local feeder cannot be revoked."))
@@ -296,7 +279,7 @@ func (router *Router) notifyFeederChanged(descriptor domain.FeederDescriptor) {
 	}
 }
 
-func (router *Router) createInvitation(ctx context.Context, feeder storage.Feeder, responder InteractionResponder) error {
+func (router *Router) createInvitation(ctx context.Context, feeder storage.Feeder, newFeeder bool, responder InteractionResponder) error {
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return responder.CreateMessage(errorMessage("A secure enrollment code could not be generated."))
@@ -304,7 +287,19 @@ func (router *Router) createInvitation(ctx context.Context, feeder storage.Feede
 	token := base64.RawURLEncoding.EncodeToString(secret)
 	hash := sha256.Sum256([]byte(token))
 	now := router.now().UTC()
-	if err := router.repository.CreateFeederEnrollment(ctx, storage.FeederEnrollment{TokenHash: hash[:], FeederID: feeder.Descriptor.ID, CreatedAt: now, ExpiresAt: now.Add(feederEnrollmentTTL)}); err != nil {
+	invitation := storage.FeederEnrollment{TokenHash: hash[:], FeederID: feeder.Descriptor.ID, CreatedAt: now, ExpiresAt: now.Add(feederEnrollmentTTL)}
+	if newFeeder {
+		if err := router.repository.CreateInvitedFeeder(ctx, feeder, invitation, router.feederAdmin.MaxFeeders); err != nil {
+			if errors.Is(err, storage.ErrFeederLimit) {
+				return responder.CreateMessage(errorMessage("This server has reached its configured community feeder limit."))
+			}
+			return responder.CreateMessage(errorMessage("The new feeder and private invitation could not be stored."))
+		}
+		if registry, ok := router.snapshots.(FeederRegistry); ok {
+			_ = registry.Register(feeder.Descriptor)
+		}
+		router.notifyFeederChanged(feeder.Descriptor)
+	} else if err := router.repository.CreateFeederEnrollment(ctx, invitation); err != nil {
 		return responder.CreateMessage(errorMessage("The private invitation could not be stored."))
 	}
 	description := fmt.Sprintf("**Feeder** %s (%s)\n**Enrollment URL** %s\n**One-time code** %s\n**Expires** <t:%d:R>\n\nSend this privately to the feeder administrator. SkyFeed stores only its SHA-256 hash; this plaintext code cannot be recovered.",
