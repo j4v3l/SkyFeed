@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"errors"
 	"math"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +27,8 @@ type Point struct {
 	BearingDegrees float64
 	Latitude       float64
 	Longitude      float64
-	HasPosition    bool
 	AltitudeFeet   int
+	HasPosition    bool
 	HasAltitude    bool
 }
 
@@ -49,7 +48,7 @@ type Summary struct {
 
 type record struct {
 	coverage   []CoverageSpan
-	points     []Point
+	points     pointHistory
 	lastSeen   time.Time
 	generation uint64
 	element    *list.Element
@@ -132,10 +131,7 @@ func (store *Store) Observe(snapshot *domain.Snapshot) {
 		if !aircraft.HasDistance {
 			continue
 		}
-		if recordValue.points == nil {
-			recordValue.points = make([]Point, 0, min(store.maxPoints, 32))
-		}
-		recordValue.points = append(recordValue.points, Point{
+		recordValue.points.add(Point{
 			At:             now,
 			DistanceNM:     aircraft.DistanceNM,
 			BearingDegrees: normalizeBearing(aircraft.BearingDegrees),
@@ -144,11 +140,7 @@ func (store *Store) Observe(snapshot *domain.Snapshot) {
 			HasPosition:    aircraft.HasPosition,
 			AltitudeFeet:   aircraft.AltitudeFeet,
 			HasAltitude:    aircraft.HasAltitude,
-		})
-		if len(recordValue.points) > store.maxPoints {
-			copy(recordValue.points, recordValue.points[len(recordValue.points)-store.maxPoints:])
-			recordValue.points = recordValue.points[:store.maxPoints]
-		}
+		}, store.maxPoints)
 		recordValue.plot = nil
 	}
 }
@@ -174,23 +166,20 @@ func (store *Store) points(icao string) ([]Point, error) {
 	defer store.mu.Unlock()
 	store.pruneLocked(store.clock().UTC())
 	recordValue := store.records[icao]
-	if recordValue == nil || len(recordValue.points) == 0 {
+	if recordValue == nil || recordValue.points.count == 0 {
 		return nil, ErrNotFound
 	}
-	return append([]Point(nil), recordValue.points...), nil
+	return recordValue.points.snapshot(), nil
 }
 
 func (store *Store) pruneLocked(now time.Time) {
 	cutoff := now.Add(-store.retention)
 	for icao, recordValue := range store.records {
-		first := sort.Search(len(recordValue.points), func(index int) bool { return !recordValue.points[index].At.Before(cutoff) })
-		if first > 0 {
-			copy(recordValue.points, recordValue.points[first:])
-			recordValue.points = recordValue.points[:len(recordValue.points)-first]
+		if recordValue.points.expire(cutoff) {
 			recordValue.plot = nil
 		}
 		recordValue.expireCoverage(cutoff)
-		if recordValue.lastSeen.Before(cutoff) || (len(recordValue.points) == 0 && len(recordValue.coverage) == 0) {
+		if recordValue.lastSeen.Before(cutoff) || (recordValue.points.count == 0 && len(recordValue.coverage) == 0) {
 			store.deleteLocked(icao, recordValue)
 		}
 	}
