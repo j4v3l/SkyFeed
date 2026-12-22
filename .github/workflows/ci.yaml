@@ -134,3 +134,5 @@ jobs:
             -e SKYFEED_DISCORD_GUILD_ID=2 \
             -e SKYFEED_ADSB_BASE_URL=http://fake-receiver:8080/data \
             skyfeed:ci source check
+      - name: Verify offline backup and recovery in the final image
+        run: sh test/recovery/check-image.sh skyfeed:ci
