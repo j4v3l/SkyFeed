@@ -458,7 +458,7 @@ route data is used in tests.
 
 ## Development and performance
 
-Go 1.27.0 is pinned. Run:
+Go 1.27.5 is pinned. Run:
 
 ```sh
 make check
