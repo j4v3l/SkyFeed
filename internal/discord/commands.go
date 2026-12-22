@@ -7,7 +7,7 @@ import (
 	"github.com/disgoorg/omit"
 )
 
-const CommandSchemaVersion = 16
+const CommandSchemaVersion = 17
 
 const LookupAircraftCommand = "Lookup aircraft"
 const DeleteMessageCommand = "Delete with SkyFeed"
@@ -264,6 +264,7 @@ func feederAdminOptions() []disgocord.ApplicationCommandOption {
 	}
 	return []disgocord.ApplicationCommandOption{
 		disgocord.ApplicationCommandOptionSubCommand{Name: "list", Description: "List approved public feeder summaries"},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "reliability", Description: "Privately review feeder uptime, delivery gaps and recovery times as an admin"},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "show", Description: "Show one approved feeder", Options: []disgocord.ApplicationCommandOption{id()}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "invite", Description: "Create a private 15-minute agent invitation", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "name", Description: "Public display name", Required: true, MinLength: intPtr(1), MaxLength: intPtr(80)},

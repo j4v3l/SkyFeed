@@ -25,6 +25,7 @@ type SnapshotReader interface {
 
 type feederEntry struct {
 	descriptor domain.FeederDescriptor
+	delivery   deliveryMeter
 	snapshot   atomic.Pointer[domain.Snapshot]
 }
 
@@ -95,6 +96,7 @@ func (manager *FeederManager) Register(descriptor domain.FeederDescriptor) error
 	entry.descriptor = descriptor
 	if !descriptor.Enabled {
 		entry.snapshot.Store(nil)
+		entry.delivery = deliveryMeter{}
 	}
 	manager.mu.Unlock()
 	manager.markDirty()
@@ -125,12 +127,14 @@ func (manager *FeederManager) Publish(id domain.FeederID, snapshot *domain.Snaps
 		return false
 	}
 	next := *snapshot
+	now := manager.now().UTC()
 	if entry.descriptor.SourceKind == domain.FeederSourceAgent {
 		// Use the central receipt clock, independently of the agent clock.
-		next.PublishedAt = manager.now().UTC()
+		next.PublishedAt = now
 	}
 	next.FeederID = id
 	next.Feeders = nil
+	entry.delivery.observe(&next, now)
 	entry.snapshot.Store(&next)
 	manager.mu.RUnlock()
 	manager.markDirty()

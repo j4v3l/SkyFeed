@@ -157,7 +157,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	if repository != nil {
 		localRegistered := false
-		storedFeeders, err := repository.Feeders(ctx, cfg.Discord.GuildID, min(cfg.AgentIngress.MaxFeeders+2, 250))
+		storedFeeders, err := repository.Feeders(ctx, cfg.Discord.GuildID, cfg.AgentIngress.MaxFeeders+2)
 		if err != nil {
 			return err
 		}

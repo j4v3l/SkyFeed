@@ -101,7 +101,7 @@ func (cfg *Config) validateStatic() error {
 			errs = append(errs, errors.New("SKYFEED_AGENT_PUBLIC_URL must be an absolute HTTPS URL when agent ingress is enabled"))
 		}
 	}
-	if cfg.AgentIngress.MaxFeeders < 1 || cfg.AgentIngress.MaxFeeders > 250 {
+	if cfg.AgentIngress.MaxFeeders < 1 || cfg.AgentIngress.MaxFeeders > domain.MaxCommunityFeeders {
 		errs = append(errs, errors.New("SKYFEED_AGENT_MAX_FEEDERS must be between 1 and 250"))
 	}
 	if cfg.AgentIngress.Workers < 1 || cfg.AgentIngress.Workers > 16 {

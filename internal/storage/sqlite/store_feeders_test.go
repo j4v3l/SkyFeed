@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -109,5 +110,54 @@ func TestExpiredEnrollmentCannotBeConsumed(t *testing.T) {
 	}
 	if _, err := store.ConsumeFeederEnrollment(ctx, tokenHash[:], bytes.Repeat([]byte{1}, 32), now.Add(time.Minute)); !errors.Is(err, storage.ErrEnrollmentInvalid) {
 		t.Fatalf("expired enrollment error = %v", err)
+	}
+}
+
+func TestInviteAdmissionIsAtomicAndReservesLocalSlot(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "capacity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.EnsureGuild(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	invite := func(i int, valid bool) error {
+		id := domain.FeederID(fmt.Sprintf("z-%03d", i))
+		feeder := storage.Feeder{GuildID: 42, Descriptor: domain.FeederDescriptor{ID: id, DisplayName: string(id), SourceKind: domain.FeederSourceAgent, Enabled: true}}
+		digest := sha256.Sum256([]byte(id))
+		invitation := storage.FeederEnrollment{FeederID: id, TokenHash: digest[:], ExpiresAt: time.Now().Add(time.Hour)}
+		if !valid {
+			invitation.TokenHash = nil
+		}
+		return store.CreateInvitedFeeder(ctx, feeder, invitation, domain.MaxCommunityFeeders)
+	}
+	if err := invite(0, false); err == nil {
+		t.Fatal("invalid invitation accepted")
+	}
+	for i := 1; i < domain.MaxCommunityFeeders; i++ {
+		if err := invite(i, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempts := make(chan error, 8)
+	for i := range cap(attempts) {
+		go func() { attempts <- invite(300+i, true) }()
+	}
+	accepted := 0
+	for range cap(attempts) {
+		if err := <-attempts; err == nil {
+			accepted++
+		} else if !errors.Is(err, storage.ErrFeederLimit) {
+			t.Fatal(err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("%d invitations took the last slot", accepted)
+	}
+	feeders, err := store.Feeders(ctx, 42, domain.MaxCommunityFeeders+2)
+	if err != nil || len(feeders) != domain.MaxCommunityFeeders+1 || feeders[0].Descriptor.ID != domain.FeederLocal {
+		t.Fatalf("feeders=%d err=%v", len(feeders), err)
 	}
 }

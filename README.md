@@ -214,8 +214,8 @@ they are inferred from ADS-B movement rather than authoritative airport events.
 ## Community feeders
 
 SkyFeed keeps one Discord Gateway and one SQLite database, but can combine the
-local receiver with up to 100 administrator-invited community receivers. The
-default dashboard is a deduplicated **All feeders** view; supported commands
+local receiver with 100 invited receivers by default (configurable up to 250).
+The default dashboard is a deduplicated **All feeders** view; supported commands
 offer a feeder selector, and component sessions retain that scope. Landing,
 departure, weather, rules, reports, and health remain isolated per feeder.
 
@@ -231,6 +231,12 @@ the local receiver or an invited feeder and persists it across restarts;
 `/feeders set-default` chooses the view used when a command omits its feeder
 option. Other actions set the public airport/weather station, pause, rotate,
 revoke, or test a feeder. Ordinary members see only approved public summaries.
+
+On `dev`, admins can use `/feeders reliability` for a private, paginated
+dashboard. It shows delivery uptime since each feeder's first fresh frame,
+gaps beyond two minutes of silence, and when delivery last recovered. An
+empty but fresh frame counts. Repeated frames and stale data do not. Counters
+reset on restart, disable, or key rotation. Refresh rechecks admin access.
 
 Central ingress remains disabled by default. To put a private HTTPS reverse
 proxy or mesh endpoint in front of loopback port 9091:
