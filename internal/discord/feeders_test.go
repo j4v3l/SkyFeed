@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -207,5 +208,77 @@ func TestFeederRenameIsAuthorizedPersistentAndImmediatelyVisible(t *testing.T) {
 	local, err = reopened.Feeder(ctx, domain.FeederLocal)
 	if err != nil || local.Descriptor.DisplayName != "Palm Beach Radar" {
 		t.Fatalf("renamed feeder did not survive reopen: %+v, err=%v", local.Descriptor, err)
+	}
+}
+
+func TestFeederReliabilityIsPrivateAndRechecksAccess(t *testing.T) {
+	ctx := t.Context()
+	repo, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if err := repo.EnsureGuild(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpsertRoleBinding(ctx, storage.RoleBinding{GuildID: 42, Tier: "admin", RoleID: 8}); err != nil {
+		t.Fatal(err)
+	}
+	m := state.NewFeederManager(0)
+	for i := range 6 {
+		d := domain.FeederDescriptor{ID: domain.FeederID(fmt.Sprintf("agent-%d", i)), DisplayName: fmt.Sprintf("Station %d", i), SourceKind: domain.FeederSourceAgent, PublicArea: "hidden.example.test", HasCenter: true, Latitude: 34.5678, Enabled: true}
+		if err := repo.UpsertFeeder(ctx, storage.Feeder{GuildID: 42, Descriptor: d, OwnerUserID: 1234567}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Register(d); err != nil {
+			t.Fatal(err)
+		}
+		m.Publish(d.ID, &domain.Snapshot{FetchedAt: time.Now()})
+	}
+	router := NewRouter(m, NewSessionManager(10, 10, time.Minute), 42, time.Now())
+	router.SetRepository(repo)
+	request := CommandRequest{Name: "feeders", Subcommand: "reliability", GuildID: 42, UserID: 1, ChannelID: 2, ManageGuild: true}
+	denied := &responseRecorder{}
+	if err := router.HandleCommand(request, denied); err != nil {
+		t.Fatal(err)
+	}
+	assertPrivateRejection(t, denied)
+	request.RoleIDs = []uint64{8}
+	recorder := &responseRecorder{}
+	if err := router.HandleCommand(request, recorder); err != nil {
+		t.Fatal(err)
+	}
+	msg := recorder.created[0]
+	if msg.Flags&disgocord.MessageFlagEphemeral == 0 || len(msg.Embeds[0].Fields) != 5 {
+		t.Fatalf("private page: %+v", msg)
+	}
+	data := fmt.Sprint(msg.Embeds[0])
+	if !strings.Contains(data, "Station 1") || !strings.Contains(data, "Uptime") {
+		t.Fatalf("missing data: %s", data)
+	}
+	for _, secret := range []string{"agent-", "hidden.example.test", "34.5678", "1234567"} {
+		if strings.Contains(data, secret) {
+			t.Fatalf("exposed %s", secret)
+		}
+	}
+	next, ok := buttonByLabel(msg, "Next")
+	if !ok {
+		t.Fatal("missing next button")
+	}
+	component := ComponentRequest{CustomID: next.CustomID, UserID: 1, GuildID: 42, ChannelID: 2, Permissions: disgocord.PermissionManageGuild, RoleIDs: []uint64{8}}
+	page := &responseRecorder{}
+	if err := router.HandleComponent(component, page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.updated) != 1 || len((*page.updated[0].Embeds)[0].Fields) != 2 {
+		t.Fatalf("second page: %+v", page)
+	}
+	component.RoleIDs = nil
+	revoked := &responseRecorder{}
+	if err := router.HandleComponent(component, revoked); err != nil {
+		t.Fatal(err)
+	}
+	if len(revoked.updated) != 1 || !strings.Contains((*revoked.updated[0].Embeds)[0].Title, "Error") {
+		t.Fatalf("lost access: %+v", revoked)
 	}
 }

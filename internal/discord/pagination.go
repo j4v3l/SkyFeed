@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	viewFeederReliability    = "feeder-reliability"
 	viewFeedersList          = "feeders-list"
 	viewWatchRulesList       = "watch-rules-list"
 	viewAlertConfigsList     = "alert-configs-list"
@@ -21,7 +22,7 @@ const (
 
 func isStoredListView(view string) bool {
 	switch view {
-	case viewFeedersList, viewWatchRulesList, viewAlertConfigsList, viewReportSchedulesList, viewModerationHistory:
+	case viewFeederReliability, viewFeedersList, viewWatchRulesList, viewAlertConfigsList, viewReportSchedulesList, viewModerationHistory:
 		return true
 	default:
 		return false
@@ -77,6 +78,11 @@ func (router *Router) authorizeStoredListComponent(request ComponentRequest, ses
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	switch session.View {
+	case viewFeederReliability:
+		if (!request.Administrator && !request.Permissions.Has(disgocord.PermissionManageGuild)) ||
+			!router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "admin") {
+			return errors.New("your Admin permissions changed. Run `/feeders reliability` again")
+		}
 	case viewModerationHistory:
 		if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "moderator") ||
 			!hasNativeModerationPermission(request.Permissions, request.Administrator, "history") {
@@ -99,15 +105,31 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 	var embed disgocord.Embed
 	total := 0
 	switch session.View {
-	case viewFeedersList:
+	case viewFeedersList, viewFeederReliability:
 		configuredLimit := router.feederAdmin.MaxFeeders
 		if configuredLimit <= 0 {
 			configuredLimit = 100
 		}
-		limit := min(configuredLimit+1, maximumStoredListRecords)
+		limit := min(configuredLimit, domain.MaxCommunityFeeders) + 1
 		feeders, err := router.repository.Feeders(ctx, session.GuildID, limit)
 		if err != nil {
 			return disgocord.MessageCreate{}, err
+		}
+		if session.View == viewFeederReliability {
+			provider, ok := router.snapshots.(interface {
+				DeliveryStats() map[domain.FeederID]domain.FeederDelivery
+			})
+			if !ok {
+				return disgocord.MessageCreate{}, errors.New("feeder delivery statistics unavailable")
+			}
+			stats := provider.DeliveryStats()
+			items := make([]render.DeliveryItem, 0, len(feeders))
+			for _, f := range feeders {
+				items = append(items, render.DeliveryItem{Name: f.Descriptor.DisplayName, Enabled: f.Descriptor.Enabled, Delivery: stats[f.Descriptor.ID]})
+			}
+			total = len(items)
+			embed = render.ReliabilityPage(items, session.Page, session.PageSize, now)
+			break
 		}
 		health := router.feederSummaries()
 		items := make([]render.FeederListItem, 0, len(feeders))

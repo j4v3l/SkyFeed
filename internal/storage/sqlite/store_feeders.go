@@ -62,7 +62,8 @@ func (store *Store) Feeder(ctx context.Context, id domain.FeederID) (storage.Fee
 }
 
 func (store *Store) Feeders(ctx context.Context, guildID uint64, limit int) ([]storage.Feeder, error) {
-	limit = min(max(limit, 1), 250)
+	// Include the local row and one overflow row for startup validation.
+	limit = min(max(limit, 1), domain.MaxCommunityFeeders+2)
 	rows, err := store.db.QueryContext(ctx, feederSelect+` WHERE guild_id=? ORDER BY display_name, id LIMIT ?`, guildID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list feeders: %w", err)
@@ -116,7 +117,52 @@ func scanFeeder(scanner rowScanner) (storage.Feeder, error) {
 	return value, err
 }
 
+// CreateInvitedFeeder admits the new receiver and its invitation together.
+// The conditional insert gets SQLite's write lock before counting, so racing
+// invitations cannot both take the last slot.
+func (store *Store) CreateInvitedFeeder(ctx context.Context, feeder storage.Feeder, invitation storage.FeederEnrollment, limit int) error {
+	d := feeder.Descriptor
+	id, err := domain.NormalizeFeederID(string(d.ID))
+	if err != nil || id != d.ID || id == domain.FeederAll || id == domain.FeederLocal || d.SourceKind != domain.FeederSourceAgent || id != invitation.FeederID {
+		return errors.New("invalid invited feeder")
+	}
+	name, err := domain.NormalizeFeederDisplayName(d.DisplayName)
+	if err != nil {
+		return err
+	}
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin feeder invitation: %w", err)
+	}
+	defer tx.Rollback()
+	now := formatTime(time.Now().UTC())
+	result, err := tx.ExecContext(ctx, `INSERT INTO feeders(id,guild_id,display_name,public_area,airport_icao,source_kind,enabled,owner_user_id,created_at,updated_at)
+ SELECT ?,?,?,?,?,'agent',1,?,?,?
+ WHERE (SELECT COUNT(*) FROM feeders WHERE guild_id=? AND source_kind='agent') < ?`,
+		id, feeder.GuildID, name, strings.TrimSpace(d.PublicArea), strings.ToUpper(strings.TrimSpace(d.AirportICAO)), feeder.OwnerUserID, now, now, feeder.GuildID, min(limit, domain.MaxCommunityFeeders))
+	if err != nil {
+		return fmt.Errorf("insert invited feeder: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return storage.ErrFeederLimit
+	}
+	if err := createFeederEnrollment(ctx, tx, invitation); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (store *Store) CreateFeederEnrollment(ctx context.Context, enrollment storage.FeederEnrollment) error {
+	return createFeederEnrollment(ctx, store.db, enrollment)
+}
+
+func createFeederEnrollment(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, enrollment storage.FeederEnrollment) error {
 	if len(enrollment.TokenHash) != 32 {
 		return errors.New("enrollment token hash must be 32 bytes")
 	}
@@ -130,7 +176,7 @@ func (store *Store) CreateFeederEnrollment(ctx context.Context, enrollment stora
 	if !enrollment.ExpiresAt.After(created) {
 		return errors.New("enrollment expiry must be after creation")
 	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO feeder_enrollments(token_hash, feeder_id, expires_at, created_at) VALUES (?, ?, ?, ?)`, enrollment.TokenHash, enrollment.FeederID, formatTime(enrollment.ExpiresAt.UTC()), formatTime(created))
+	_, err := db.ExecContext(ctx, `INSERT INTO feeder_enrollments(token_hash, feeder_id, expires_at, created_at) VALUES (?, ?, ?, ?)`, enrollment.TokenHash, enrollment.FeederID, formatTime(enrollment.ExpiresAt.UTC()), formatTime(created))
 	return wrap("create feeder enrollment", err)
 }
 

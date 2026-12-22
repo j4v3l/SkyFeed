@@ -1102,6 +1102,8 @@ func shouldDeferCommand(request CommandRequest) bool {
 
 func deferCommand(request CommandRequest) bool {
 	switch request.Name {
+	case "feeders":
+		return request.Subcommand == "reliability"
 	case "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
 		return true
 	default:
@@ -1111,7 +1113,7 @@ func deferCommand(request CommandRequest) bool {
 
 func deferredEphemeral(request CommandRequest) bool {
 	switch request.Name {
-	case "privacy", "watch", "alerts", "settings", "moderation", "audit":
+	case "privacy", "watch", "alerts", "settings", "moderation", "audit", "feeders":
 		return true
 	case "reports":
 		return request.Subcommand != "generate"

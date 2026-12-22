@@ -8,6 +8,17 @@ import (
 	"unicode/utf8"
 )
 
+// MaxCommunityFeeders excludes the separately registered local receiver.
+const MaxCommunityFeeders = 250
+
+// FeederDelivery measures coverage by fresh deliveries since the first one.
+// Unavailable and Gaps include the current outage, if any.
+type FeederDelivery struct {
+	First, Last, LastRecovery        time.Time
+	Unavailable, CurrentGap, LastGap time.Duration
+	Gaps                             uint64
+}
+
 type FeederID string
 
 const (
