@@ -27,6 +27,7 @@ type messageDeletionREST interface {
 	GetMember(snowflake.ID, snowflake.ID, ...rest.RequestOpt) (*disgocord.Member, error)
 	GetGuildChannels(snowflake.ID, ...rest.RequestOpt) ([]disgocord.GuildChannel, error)
 	GetActiveGuildThreads(snowflake.ID, ...rest.RequestOpt) (*disgocord.GuildActiveThreads, error)
+	GetThreadMember(snowflake.ID, snowflake.ID, bool, ...rest.RequestOpt) (*disgocord.ThreadMember, error)
 	GetChannel(snowflake.ID, ...rest.RequestOpt) (disgocord.Channel, error)
 	GetMessage(snowflake.ID, snowflake.ID, ...rest.RequestOpt) (*disgocord.Message, error)
 	DeleteMessage(snowflake.ID, snowflake.ID, ...rest.RequestOpt) error
@@ -70,24 +71,33 @@ func (executor discordMessageDeletion) ResolveMessage(ctx context.Context, looku
 		return MessageTarget{}, err
 	}
 	var message *disgocord.Message
-	if channelID != 0 {
-		message, err = executor.rest.GetMessage(channelID, messageID, rest.WithCtx(ctx))
-		if err != nil {
-			return MessageTarget{}, classifyMessageRESTError(err)
-		}
-	} else {
+	search := channelID == 0
+	if search {
 		channelID, message, err = executor.searchMessage(ctx, guildID, messageID)
 		if err != nil {
 			return MessageTarget{}, err
 		}
 	}
-	if message == nil || message.ID != messageID || message.ChannelID != channelID || message.GuildID == nil || *message.GuildID != guildID {
-		return MessageTarget{}, ErrMessageInvalidTarget
-	}
 	if err := executor.requireManageMessages(ctx, guildID, channelID, snowflake.ID(lookup.ModeratorID)); err != nil {
+		// An ID-only search must not confirm a match in a hidden channel.
+		if search && errors.Is(err, ErrModerationPermission) {
+			return MessageTarget{}, ErrMessageNotFound
+		}
 		return MessageTarget{}, err
 	}
-	return messageTarget(*message), nil
+	if !search {
+		message, err = executor.rest.GetMessage(channelID, messageID, rest.WithCtx(ctx))
+		if err != nil {
+			return MessageTarget{}, classifyMessageRESTError(err)
+		}
+	}
+	// REST messages can omit the gateway's guild_id. The checked channel
+	// establishes the guild. Reject conflicting or incomplete identities.
+	if message == nil || message.ID != messageID || message.ChannelID != channelID ||
+		(message.GuildID != nil && *message.GuildID != guildID) || message.Author.ID == 0 || message.CreatedAt.IsZero() {
+		return MessageTarget{}, ErrMessageInvalidTarget
+	}
+	return messageTarget(guildID, *message), nil
 }
 
 func (executor discordMessageDeletion) DeleteMessage(ctx context.Context, execution MessageDeleteExecution) error {
@@ -95,14 +105,13 @@ func (executor discordMessageDeletion) DeleteMessage(ctx context.Context, execut
 	if target.GuildID == 0 || target.ChannelID == 0 || target.MessageID == 0 || execution.ModeratorID == 0 {
 		return ErrMessageInvalidTarget
 	}
-	if err := executor.requireManageMessages(ctx, snowflake.ID(target.GuildID), snowflake.ID(target.ChannelID), snowflake.ID(execution.ModeratorID)); err != nil {
+	current, err := executor.ResolveMessage(ctx, MessageLookup{
+		GuildID: target.GuildID, ModeratorID: execution.ModeratorID, ChannelID: target.ChannelID, MessageID: target.MessageID,
+	})
+	if err != nil {
 		return err
 	}
-	message, err := executor.rest.GetMessage(snowflake.ID(target.ChannelID), snowflake.ID(target.MessageID), rest.WithCtx(ctx))
-	if err != nil {
-		return classifyMessageRESTError(err)
-	}
-	if uint64(message.Author.ID) != target.AuthorID || !message.CreatedAt.Equal(target.CreatedAt) {
+	if current.AuthorID != target.AuthorID || !current.CreatedAt.Equal(target.CreatedAt) {
 		return ErrMessageInvalidTarget
 	}
 	auditReason := render.Truncate(stringsMapNoControls(fmt.Sprintf("SkyFeed case %d: %s", execution.CaseID, execution.Reason)), 480)
@@ -117,9 +126,15 @@ func (executor discordMessageDeletion) AuditMessageDeletionAccess(ctx context.Co
 	if err != nil {
 		return MessageDeletionAccess{}, err
 	}
+	if guild == nil || guild.ID != guildID {
+		return MessageDeletionAccess{}, ErrMessageInvalidTarget
+	}
 	botMember, err := executor.rest.GetMember(guildID, executor.botUserID, rest.WithCtx(ctx))
 	if err != nil {
 		return MessageDeletionAccess{}, err
+	}
+	if botMember == nil || botMember.User.ID != executor.botUserID {
+		return MessageDeletionAccess{}, ErrMessageAccess
 	}
 	channels, err := executor.rest.GetGuildChannels(guildID, rest.WithCtx(ctx))
 	if err != nil {
@@ -137,13 +152,16 @@ func (executor discordMessageDeletion) AuditMessageDeletionAccess(ctx context.Co
 	check := func(channel disgocord.GuildChannel) {
 		result.Channels++
 		permissionChannel := channel
-		if isThreadType(channel.Type()) && channel.ParentID() != nil {
-			if parent := byID[*channel.ParentID()]; parent != nil {
-				permissionChannel = parent
+		if isThreadType(channel.Type()) {
+			parentID := channel.ParentID()
+			if parentID == nil || byID[*parentID] == nil || isThreadType(byID[*parentID].Type()) {
+				result.Gaps++
+				return
 			}
+			permissionChannel = byID[*parentID]
 		}
 		permissions := effectivePermissions(guildID, guild.Roles, *botMember, permissionChannel)
-		if !permissions.Has(disgocord.PermissionViewChannel, disgocord.PermissionReadMessageHistory, disgocord.PermissionManageMessages) {
+		if !permissions.Has(messageAccessPermissions(channel.Type())) {
 			result.Gaps++
 		}
 	}
@@ -187,7 +205,8 @@ func parseMessageTarget(lookup MessageLookup) (guildID, channelID, messageID sno
 		linkGuild, guildErr := snowflake.Parse(parts[1])
 		linkChannel, channelErr := snowflake.Parse(parts[2])
 		linkMessage, messageErr := snowflake.Parse(parts[3])
-		if guildErr != nil || channelErr != nil || messageErr != nil || linkGuild != guildID || (channelID != 0 && channelID != linkChannel) {
+		if guildErr != nil || channelErr != nil || messageErr != nil || linkGuild != guildID ||
+			linkChannel == 0 || linkMessage == 0 || (channelID != 0 && channelID != linkChannel) {
 			return 0, 0, 0, ErrMessageInvalidTarget
 		}
 		return guildID, linkChannel, linkMessage, nil
@@ -277,44 +296,98 @@ func (executor discordMessageDeletion) searchMessage(ctx context.Context, guildI
 }
 
 func (executor discordMessageDeletion) requireManageMessages(ctx context.Context, guildID, channelID, moderatorID snowflake.ID) error {
-	guild, err := executor.rest.GetGuild(guildID, false, rest.WithCtx(ctx))
-	if err != nil {
-		return classifyMessageRESTError(err)
-	}
-	moderator, err := executor.rest.GetMember(guildID, moderatorID, rest.WithCtx(ctx))
-	if err != nil {
-		return classifyMessageRESTError(err)
-	}
-	botMember, err := executor.rest.GetMember(guildID, executor.botUserID, rest.WithCtx(ctx))
-	if err != nil {
-		return classifyMessageRESTError(err)
+	if guildID == 0 || channelID == 0 || moderatorID == 0 || executor.botUserID == 0 {
+		return ErrMessageInvalidTarget
 	}
 	channel, err := executor.rest.GetChannel(channelID, rest.WithCtx(ctx))
 	if err != nil {
 		return classifyMessageRESTError(err)
 	}
-	guildChannel, ok := channel.(disgocord.GuildChannel)
-	if !ok || guildChannel.GuildID() != guildID {
+	guildChannel, ok := channel.(disgocord.GuildMessageChannel)
+	if !ok || guildChannel.ID() != channelID || guildChannel.GuildID() != guildID {
 		return ErrMessageInvalidTarget
 	}
-	permissionChannel := guildChannel
-	if isThreadType(guildChannel.Type()) && guildChannel.ParentID() != nil {
-		parent, parentErr := executor.rest.GetChannel(*guildChannel.ParentID(), rest.WithCtx(ctx))
-		if parentErr != nil {
-			return classifyMessageRESTError(parentErr)
-		}
-		if parentGuild, parentOK := parent.(disgocord.GuildChannel); parentOK {
-			permissionChannel = parentGuild
-		}
+	permissionChannel, err := executor.messagePermissionChannel(ctx, guildChannel)
+	if err != nil {
+		return err
 	}
-	if moderatorID != guild.OwnerID && !effectivePermissions(guildID, guild.Roles, *moderator, permissionChannel).Has(disgocord.PermissionManageMessages) {
+	guild, err := executor.rest.GetGuild(guildID, false, rest.WithCtx(ctx))
+	if err != nil {
+		return classifyMessageRESTError(err)
+	}
+	if guild == nil || guild.ID != guildID {
+		return ErrMessageInvalidTarget
+	}
+	moderator, err := executor.rest.GetMember(guildID, moderatorID, rest.WithCtx(ctx))
+	if err != nil {
+		return classifyMessageRESTError(err)
+	}
+	if moderator == nil || moderator.User.ID != moderatorID {
 		return ErrModerationPermission
 	}
-	botPermissions := effectivePermissions(guildID, guild.Roles, *botMember, permissionChannel)
-	if !botPermissions.Has(disgocord.PermissionViewChannel, disgocord.PermissionReadMessageHistory, disgocord.PermissionManageMessages) {
+	required := messageAccessPermissions(guildChannel.Type())
+	if moderatorID != guild.OwnerID {
+		permissions := effectivePermissions(guildID, guild.Roles, *moderator, permissionChannel)
+		if !permissions.Has(required) {
+			return ErrModerationPermission
+		}
+		if guildChannel.Type() == disgocord.ChannelTypeGuildPrivateThread && !permissions.Has(disgocord.PermissionManageThreads) {
+			if err := executor.requireThreadMembership(ctx, channelID, moderatorID); err != nil {
+				return err
+			}
+		}
+	}
+	botMember, err := executor.rest.GetMember(guildID, executor.botUserID, rest.WithCtx(ctx))
+	if err != nil {
+		return classifyMessageRESTError(err)
+	}
+	if botMember == nil || botMember.User.ID != executor.botUserID || !effectivePermissions(guildID, guild.Roles, *botMember, permissionChannel).Has(required) {
 		return ErrMessageAccess
 	}
 	return nil
+}
+
+// Threads inherit their parent's channel overwrites. Check the parent in
+// the same guild before using its permissions.
+func (executor discordMessageDeletion) messagePermissionChannel(ctx context.Context, channel disgocord.GuildMessageChannel) (disgocord.GuildChannel, error) {
+	if !isThreadType(channel.Type()) {
+		return channel, nil
+	}
+	parentID := channel.ParentID()
+	if parentID == nil || *parentID == 0 {
+		return nil, ErrMessageInvalidTarget
+	}
+	parent, err := executor.rest.GetChannel(*parentID, rest.WithCtx(ctx))
+	if err != nil {
+		return nil, classifyMessageRESTError(err)
+	}
+	parentGuild, ok := parent.(disgocord.GuildChannel)
+	if !ok || parentGuild.ID() != *parentID || parentGuild.GuildID() != channel.GuildID() || isThreadType(parentGuild.Type()) {
+		return nil, ErrMessageInvalidTarget
+	}
+	return parentGuild, nil
+}
+
+func (executor discordMessageDeletion) requireThreadMembership(ctx context.Context, threadID, userID snowflake.ID) error {
+	member, err := executor.rest.GetThreadMember(threadID, userID, false, rest.WithCtx(ctx))
+	if err != nil {
+		if isMessageMissingREST(err) || isMessageAccessREST(err) {
+			return ErrModerationPermission
+		}
+		return classifyMessageRESTError(err)
+	}
+	if member == nil || member.ThreadID != threadID || member.UserID != userID {
+		return ErrModerationPermission
+	}
+	return nil
+}
+
+func messageAccessPermissions(kind disgocord.ChannelType) disgocord.Permissions {
+	required := disgocord.PermissionViewChannel | disgocord.PermissionReadMessageHistory | disgocord.PermissionManageMessages
+	if kind == disgocord.ChannelTypeGuildVoice || kind == disgocord.ChannelTypeGuildStageVoice {
+		required |= disgocord.PermissionConnect
+	}
+	return required
 }
 
 func effectivePermissions(guildID snowflake.ID, roles []disgocord.Role, member disgocord.Member, channel disgocord.GuildChannel) disgocord.Permissions {
@@ -346,11 +419,7 @@ func isThreadType(channelType disgocord.ChannelType) bool {
 	return channelType == disgocord.ChannelTypeGuildNewsThread || channelType == disgocord.ChannelTypeGuildPublicThread || channelType == disgocord.ChannelTypeGuildPrivateThread
 }
 
-func messageTarget(message disgocord.Message) MessageTarget {
-	guildID := uint64(0)
-	if message.GuildID != nil {
-		guildID = uint64(*message.GuildID)
-	}
+func messageTarget(guildID snowflake.ID, message disgocord.Message) MessageTarget {
 	preview := strings.TrimSpace(message.Content)
 	if preview == "" && len(message.Embeds) > 0 {
 		preview = strings.TrimSpace(message.Embeds[0].Title + " " + message.Embeds[0].Description)
@@ -359,7 +428,7 @@ func messageTarget(message disgocord.Message) MessageTarget {
 		preview = fmt.Sprintf("%d attachment(s)", len(message.Attachments))
 	}
 	return MessageTarget{
-		GuildID: guildID, ChannelID: uint64(message.ChannelID), MessageID: uint64(message.ID), AuthorID: uint64(message.Author.ID),
+		GuildID: uint64(guildID), ChannelID: uint64(message.ChannelID), MessageID: uint64(message.ID), AuthorID: uint64(message.Author.ID),
 		CreatedAt: message.CreatedAt.UTC(), Preview: preview, Pinned: message.Pinned,
 	}
 }
