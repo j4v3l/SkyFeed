@@ -43,6 +43,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check new commit attribution
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh scripts/check-attribution.sh "$BASE_SHA" "$HEAD_SHA"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -55,8 +63,8 @@ jobs:
       - run: go vet ./...
       - run: go tool staticcheck ./...
       - run: go tool govulncheck ./...
-      - run: go tool go-licenses check ./cmd/skyfeed
-      - run: go tool go-licenses report ./cmd/skyfeed | tee dependency-licenses.csv
+      - run: go tool go-licenses check ./cmd/skyfeed ./cmd/skyfeed-agent
+      - run: go tool go-licenses report ./cmd/skyfeed ./cmd/skyfeed-agent | tee dependency-licenses.csv
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-licenses
