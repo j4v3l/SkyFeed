@@ -114,7 +114,7 @@ metrics bind only to `127.0.0.1:9090` on the host.
 
 ## Discord interface
 
-SkyFeed registers `/status`, `/nearby`, `/aircraft`, `/route`, `/airport`,
+The `dev` build registers `/status`, `/nearby`, `/dashboard`, `/aircraft`, `/route`, `/airport`,
 `/airline`, `/squawk`, `/emergency`, `/traffic`, `/top live`, `/top traffic`,
 `/privacy`, `/preferences units`, `/watch`, `/alerts`, `/reports`, `/audit`,
 `/feeder`, `/feeders`, `/settings`, `/moderation`, and `/help`, plus **Lookup
@@ -145,6 +145,16 @@ set by `/settings units`; scheduled reports, alerts, audits, flight leaders, and
 the live dashboard use the server default. Command filters named `radius-nm`
 and altitude-in-feet remain explicit canonical inputs regardless of display
 preference.
+
+Open `/dashboard show` for a private aircraft list. Before you save a view it
+uses the server's default feeder. For example, `/dashboard save feeder:all
+radius-nm:30 altitude-max:12000 sort:distance limit:5` saves that scope and
+filter set. Each save replaces all filters. Omitted options use the defaults
+in effect when you save. The sort menu changes only the open view. If a saved
+feeder stops reporting, refresh later or choose another feeder. SkyFeed keeps
+your selected scope. Use `/dashboard reset` to delete the saved filters.
+These controls leave `/nearby`, the shared live dashboard and your watches
+unchanged.
 
 On `dev`, try `/watch preview kind:callsign-prefix value:SKY` and select a
 feeder. The private response explains the match and shows up to five examples.

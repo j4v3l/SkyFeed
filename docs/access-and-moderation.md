@@ -12,6 +12,9 @@ visibility in the client as authorization.
 ## Access tiers
 
 Viewer access covers read-only aircraft, weather, feeder, and help views.
+Members can save their own dashboard filters, units and personal watch
+preferences. Personal dashboard controls are private to the invoking member
+and do not change the shared dashboard.
 Operator, Moderator, and Admin tiers are bound to existing Discord roles with
 protected `/settings roles` commands. A server owner or member with Discord's
 Administrator permission provides the initial bootstrap.

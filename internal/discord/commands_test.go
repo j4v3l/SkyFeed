@@ -8,7 +8,7 @@ import (
 
 func TestDesiredCommandsAreOwnedUniqueAndNative(t *testing.T) {
 	commands := DesiredCommands()
-	if len(commands) != 23 {
+	if len(commands) != 24 {
 		t.Fatalf("got %d commands", len(commands))
 	}
 	if err := validateDesiredCommands(commands); err != nil {
@@ -213,4 +213,27 @@ func TestSettingsIncludesOpsControls(t *testing.T) {
 		return
 	}
 	t.Fatal("settings command not found")
+}
+
+func TestAircraftFilterSchemaOffersEverySortOnce(t *testing.T) {
+	for _, option := range aircraftFilterOptions() {
+		order, ok := option.(disgocord.ApplicationCommandOptionString)
+		if !ok || order.Name != "sort" {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, choice := range order.Choices {
+			if seen[choice.Value] || !validSort(choice.Value) {
+				t.Fatalf("invalid or duplicate ordering %s", choice.Value)
+			}
+			seen[choice.Value] = true
+		}
+		for _, value := range []string{"distance", "altitude", "callsign", "speed", "messages", "signal"} {
+			if !seen[value] {
+				t.Errorf("missing ordering %s", value)
+			}
+		}
+		return
+	}
+	t.Fatal("missing aircraft sort")
 }

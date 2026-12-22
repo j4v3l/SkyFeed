@@ -10,9 +10,10 @@ func FuzzCommandFilters(f *testing.F) {
 		if len(ordering) > 256 {
 			t.Skip()
 		}
-		normalized := normalizedSort(ordering)
-		if !validSort(normalized) {
-			t.Fatalf("invalid normalized sort %q", normalized)
+		d, err := aircraftFilters(CommandRequest{Strings: map[string]string{"sort": ordering}, Ints: map[string]int{"limit": limit}})
+		valid := validSort(ordering) && limit >= 1 && limit <= 25
+		if valid != (err == nil) || (valid && (d.Sort != ordering || d.PageSize != limit)) {
+			t.Fatalf("unexpected aircraft filters %+v, err=%v", d, err)
 		}
 		bounded := boundedInt(limit, 1, 25, 10)
 		if bounded < 1 || bounded > 25 {

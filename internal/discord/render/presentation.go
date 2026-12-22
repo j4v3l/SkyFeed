@@ -1022,16 +1022,15 @@ func NearbyWithUnits(aircraft []domain.Aircraft, page, pageSize int, now time.Ti
 	if pageSize < 1 {
 		pageSize = DefaultPageSize
 	}
-	copyAircraft := append([]domain.Aircraft(nil), aircraft...)
-	start, end, page, maxPage := PageBounds(len(copyAircraft), page, pageSize)
+	start, end, page, maxPage := PageBounds(len(aircraft), page, pageSize)
 	embed := base("Nearby", Scope, now)
-	if len(copyAircraft) == 0 {
+	if len(aircraft) == 0 {
 		embed.Description = "No current aircraft match this view."
 		return BoundEmbed(embed)
 	}
-	embed.Description = "📡 **LIVE AIRCRAFT**\n" + PageDescription("aircraft", len(copyAircraft), start, end, page, maxPage)
-	embed.Fields = aircraftRowFieldsWithUnits(copyAircraft[start:end], start, units)
-	embed.Footer = &discord.EmbedFooter{Text: aircraftListFooter(copyAircraft)}
+	embed.Description = "📡 **LIVE AIRCRAFT**\n" + PageDescription("aircraft", len(aircraft), start, end, page, maxPage)
+	embed.Fields = aircraftRowFieldsWithUnits(aircraft[start:end], start, units)
+	embed.Footer = &discord.EmbedFooter{Text: aircraftListFooter(aircraft)}
 	return BoundEmbed(embed)
 }
 
@@ -1042,7 +1041,7 @@ func Help(now time.Time, manageGuild bool) discord.Embed {
 		section("🔔 Alerts", "Try `/watch preview` before saving a rule. Pause personal matches with `/preferences quiet-hours`. Operators configure delivery with `/alerts`."),
 		section("📊 Reports & health", "`/status` `/feeder` `/reports` `/reports compare` `/privacy`"),
 		section("🛡️ Moderation", "Authorized moderators can warn, timeout, kick, ban, and review case history with `/moderation`. SkyFeed Admins with Manage Messages can securely delete a message by link, ID, or its context menu."),
-		section("⚙️ Preferences", "Use `/preferences units` to choose imperial, aviation, or metric values for your own views."),
+		section("⚙️ Preferences", "Open `/dashboard show` for a private aircraft list. Use `/dashboard save` to remember filters and `/preferences units` to set display units."),
 	}
 	if manageGuild {
 		embed.Fields = append(embed.Fields, section("🔧 Administration", "Use `/settings`, `/feeders reliability`, and `/audit` for configuration and diagnostics. Role changes also require Manage Roles."))
