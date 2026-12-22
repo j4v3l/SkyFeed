@@ -1040,7 +1040,7 @@ func Help(now time.Time, manageGuild bool) discord.Embed {
 	embed.Fields = []discord.EmbedField{
 		section("✈️ Explore aircraft", "`/nearby` `/traffic` `/aircraft` `/route` `/airport`\n`/airline` `/squawk` `/emergency` `/top live` `/top traffic`"),
 		section("🔔 Alerts", "Try `/watch preview` before saving a rule. Pause personal matches with `/preferences quiet-hours`. Operators configure delivery with `/alerts`."),
-		section("📊 Reports & health", "`/status` `/feeder` `/reports` `/privacy`"),
+		section("📊 Reports & health", "`/status` `/feeder` `/reports` `/reports compare` `/privacy`"),
 		section("🛡️ Moderation", "Authorized moderators can warn, timeout, kick, ban, and review case history with `/moderation`. SkyFeed Admins with Manage Messages can securely delete a message by link, ID, or its context menu."),
 		section("⚙️ Preferences", "Use `/preferences units` to choose imperial, aviation, or metric values for your own views."),
 	}

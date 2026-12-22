@@ -124,6 +124,14 @@ row contains **Details**, **Refresh**, and **Close**; an invoker-bound **More
 aircraft actions…** menu offers Track, Watch, and Route & weather when those
 actions are available. Track plots are generated locally from a bounded,
 memory-only 15-minute history and are never written to SQLite.
+On `dev`, choose **Feeder handoffs** from the aircraft menu for a private
+community timeline. It groups five-second samples by reporting receivers,
+marks overlapping coverage and sampling gaps, and shows only enabled,
+approved names. A sampling gap can reflect a missed update. These changes
+cannot prove an aircraft's route. The same in-memory track store holds up to
+5,000 aircraft, 12 recent coverage intervals per aircraft and eight names per
+interval. History expires after 15 minutes.
+
 Nearby pages and component sessions expire. Buttons, select menus, HTTPS link
 buttons, modals, and autocomplete use opaque versioned session IDs. Settings
 and durable administration are private; allowed mentions default to none.
@@ -215,6 +223,15 @@ Configure durable channel IDs with `/settings channels`. Names such as
 treated as identifiers.
 Daily and weekly report schedules are delivered by the bounded outbound
 scheduler and record their last successful run to prevent restart duplicates.
+On `dev`, Operators with Manage Server can use `/reports compare` for the last
+two completed hours, days, or Monday-to-Sunday weeks in UTC. Choose a feeder
+or the community view. The private result counts repeated sightings, messages,
+peak tracked aircraft and emergency events. It cannot count unique aircraft.
+A new hourly field records which minutes had at least one sample. A sampled
+empty sky differs from a missing sample. Older hours show unknown coverage.
+Changes appear only when every minute in both periods has a sample. Changes
+in sampling frequency can affect the totals.
+
 The reports destination also holds one persistent **Live flight leaders** card.
 It is edited every five minutes by default and shows the fastest, slowest,
 highest, and lowest fresh airborne aircraft across the deduplicated community

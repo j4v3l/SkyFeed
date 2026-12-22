@@ -162,7 +162,7 @@ func TestPrivacyDisclosureNamesTransientTracksAndProviderSpecificRetention(t *te
 	for _, value := range disclosure.Retention {
 		wording += value.Category + ": " + value.Period + "\n"
 	}
-	for _, expected := range []string{"track points expire after 15 minutes", "route values are never stored in SQLite", "source-labeled catalog"} {
+	for _, expected := range []string{"track points expire after 15 minutes", "Feeder handoffs", "sample coverage", "quiet hours", "route values are never stored in SQLite", "source-labeled catalog"} {
 		if !strings.Contains(wording, expected) {
 			t.Fatalf("retention wording %q missing %q", wording, expected)
 		}

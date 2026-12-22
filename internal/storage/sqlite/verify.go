@@ -95,6 +95,9 @@ func (store *Store) verifyRestored(ctx context.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
-	_, err = store.ReportSummaryForScope(ctx, guild, domain.FeederAll, now.Add(-time.Hour), now)
+	if _, err = store.ReportSummaryForScope(ctx, guild, domain.FeederAll, now.Add(-time.Hour), now); err != nil {
+		return err
+	}
+	_, err = store.CompareTraffic(ctx, guild, domain.FeederAll, now.Truncate(time.Hour), time.Hour)
 	return err
 }

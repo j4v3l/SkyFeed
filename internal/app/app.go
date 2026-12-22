@@ -684,9 +684,11 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 		attribution = append(attribution, privacy.Attribution{Provider: "plane-alert-db", Notice: planealert.Attribution})
 	}
 	retention := []privacy.Retention{
-		{Category: "raw aircraft snapshots", Period: "memory only; recent track points expire after 15 minutes"},
+		{Category: "raw aircraft snapshots", Period: "memory only. Feeder handoffs and track points expire after 15 minutes"},
 		{Category: "weather observations", Period: "bounded in-memory TTL cache only"},
-		{Category: "interaction sessions", Period: "15 minutes"},
+		{Category: "interaction sessions", Period: "up to 15 minutes"},
+		{Category: "member preferences and quiet hours", Period: "SQLite until changed or removed"},
+		{Category: "hourly traffic totals and sample coverage", Period: "SQLite until operator purge"},
 		{Category: "moderation cases", Period: "365 days"},
 	}
 	if cfg.ADSBDB.Enabled {

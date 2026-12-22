@@ -110,6 +110,7 @@ type FeederEvent struct {
 }
 
 type ReportRollup struct {
+	SampleMinutes         uint64
 	GuildID               uint64
 	FeederScope           domain.FeederID
 	BucketStart           time.Time
@@ -228,6 +229,7 @@ type Repository interface {
 	ReportSchedules(context.Context, uint64) ([]ReportSchedule, error)
 	MarkReportScheduleRun(context.Context, int64, uint64, time.Time) error
 	ReportSummary(context.Context, uint64, time.Time, time.Time) (ReportSummary, error)
+	CompareTraffic(context.Context, uint64, domain.FeederID, time.Time, time.Duration) (TrafficComparison, error)
 	ReportSummaryForScope(context.Context, uint64, domain.FeederID, time.Time, time.Time) (ReportSummary, error)
 	UpsertMessageBinding(context.Context, MessageBinding) error
 	MessageBinding(context.Context, uint64, string) (MessageBinding, bool, error)

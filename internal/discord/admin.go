@@ -145,6 +145,8 @@ func (router *Router) handleReports(request CommandRequest, responder Interactio
 		return responder.CreateMessage(errorMessage("Report storage is temporarily unavailable."))
 	}
 	switch request.Subcommand {
+	case "compare":
+		return router.compareTraffic(ctx, request, responder)
 	case "generate":
 		period, err := time.ParseDuration(request.Strings["period"])
 		if err != nil || period < time.Hour || period > 7*24*time.Hour {

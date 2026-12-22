@@ -427,12 +427,7 @@ func (store *Store) RecentFeederEvents(ctx context.Context, guildID uint64, limi
 }
 
 func (store *Store) AddReportRollup(ctx context.Context, rollup storage.ReportRollup) error {
-	if rollup.FeederScope == "" {
-		rollup.FeederScope = domain.FeederAll
-	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO report_rollups(guild_id, feeder_scope, bucket_start, aircraft_observations, messages, emergency_observations, emergency_events, maximum_range, peak_tracked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(guild_id, feeder_scope, bucket_start) DO UPDATE SET aircraft_observations=aircraft_observations+excluded.aircraft_observations, messages=messages+excluded.messages, emergency_observations=emergency_observations+excluded.emergency_observations, emergency_events=emergency_events+excluded.emergency_events, maximum_range=MAX(maximum_range, excluded.maximum_range), peak_tracked=MAX(peak_tracked, excluded.peak_tracked)`, rollup.GuildID, rollup.FeederScope, formatTime(rollup.BucketStart.UTC()), rollup.AircraftObservations, rollup.Messages, rollup.EmergencyObservations, rollup.EmergencyEvents, rollup.MaximumRange, rollup.PeakTracked)
-	return wrap("add report rollup", err)
+	return addReportRollup(ctx, store.db, rollup)
 }
 
 func (store *Store) UpsertAlertConfig(ctx context.Context, value storage.AlertConfig) error {
@@ -898,12 +893,7 @@ ON CONFLICT(rule_id, feeder_scope, aircraft_icao, condition_fingerprint) DO UPDA
 			}
 			_, err = transaction.ExecContext(ctx, `INSERT INTO feeder_events(guild_id, feeder_id, kind, status, detail, occurred_at) VALUES (?, ?, ?, ?, ?, ?)`, value.GuildID, value.FeederID, value.Kind, value.Status, value.Detail, formatTime(value.Occurred.UTC()))
 		case storage.WriteReportRollup:
-			value := event.Rollup
-			if value.FeederScope == "" {
-				value.FeederScope = domain.FeederAll
-			}
-			_, err = transaction.ExecContext(ctx, `INSERT INTO report_rollups(guild_id, feeder_scope, bucket_start, aircraft_observations, messages, emergency_observations, emergency_events, maximum_range, peak_tracked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(guild_id, feeder_scope, bucket_start) DO UPDATE SET aircraft_observations=aircraft_observations+excluded.aircraft_observations, messages=messages+excluded.messages, emergency_observations=emergency_observations+excluded.emergency_observations, emergency_events=emergency_events+excluded.emergency_events, maximum_range=MAX(maximum_range, excluded.maximum_range), peak_tracked=MAX(peak_tracked, excluded.peak_tracked)`, value.GuildID, value.FeederScope, formatTime(value.BucketStart.UTC()), value.AircraftObservations, value.Messages, value.EmergencyObservations, value.EmergencyEvents, value.MaximumRange, value.PeakTracked)
+			err = addReportRollup(ctx, transaction, event.Rollup)
 		case storage.WriteInterestingSeen:
 			value := event.Interesting
 			seenAt := value.FirstSeenAt.UTC()
