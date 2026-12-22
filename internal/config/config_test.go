@@ -22,6 +22,10 @@ func TestLoadWithDefaultsAndRedaction(t *testing.T) {
 		t.Fatalf("load configuration: %v", err)
 	}
 
+	addr, err := HealthAddress(mapLookup(environment))
+	if err != nil || addr != "127.0.0.1:9090" || cfg.HealthAddr != addr {
+		t.Fatalf("health listener=%q, probe=%q, err=%v", cfg.HealthAddr, addr, err)
+	}
 	if cfg.ADSB.AircraftPoll != time.Second || cfg.ADSB.MetadataPoll != 30*time.Second {
 		t.Fatalf("unexpected poll defaults: %#v", cfg.ADSB)
 	}

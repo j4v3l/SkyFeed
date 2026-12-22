@@ -73,3 +73,37 @@ func FuzzParseCustomID(f *testing.F) {
 		}
 	})
 }
+
+func TestConsumeConfirmationExactlyOnce(t *testing.T) {
+	manager := NewSessionManager(2, 1, time.Minute)
+	session, err := manager.Create(1, 2, 3, "moderation", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := session
+	changed.TargetID = 12
+	if manager.consume(changed) {
+		t.Fatal("changed confirmation was accepted")
+	}
+	results := make(chan bool, 10)
+	for range cap(results) {
+		go func() { results <- manager.consume(session) }()
+	}
+	wins := 0
+	for range cap(results) {
+		if <-results {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("claimed confirmation %d times", wins)
+	}
+	replacement, err := manager.Create(1, 2, 3, "message-delete", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return replacement.ExpiresAt }
+	if manager.consume(replacement) {
+		t.Fatal("expired confirmation was accepted")
+	}
+}

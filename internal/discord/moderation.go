@@ -80,24 +80,21 @@ func (router *Router) handleModeration(request CommandRequest, responder Interac
 }
 
 func (router *Router) handleModerationComponent(request ComponentRequest, responder InteractionResponder, session Session, action string) error {
-	if action == "moderate-cancel" {
-		router.sessions.Delete(session.ID)
-		return responder.UpdateMessage(messageUpdate(infoMessage("Moderation cancelled", "No Discord action was performed and no case was created.")).ClearComponents())
-	}
-	if action != "moderate-confirm" {
+	validConfirm := action == "moderate-confirm" && (session.Action == "kick" || session.Action == "ban")
+	if (!validConfirm && action != "moderate-cancel") || !router.sessions.consume(session) {
 		return responder.CreateMessage(errorMessage("This moderation control is invalid or expired."))
+	}
+	if action == "moderate-cancel" {
+		return responder.UpdateMessage(messageUpdate(infoMessage("Moderation cancelled", "No Discord action was performed and no case was created.")).ClearComponents())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "moderator") {
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage("Your Moderator or Admin role authorization changed before confirmation.")).ClearComponents())
 	}
 	if !hasNativeModerationPermission(request.Permissions, request.Administrator, session.Action) {
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage(nativeModerationPermissionMessage(session.Action))).ClearComponents())
 	}
-	router.sessions.Delete(session.ID)
 	execution := ModerationExecution{
 		GuildID: request.GuildID, ChannelID: request.ChannelID, ModeratorID: request.UserID,
 		TargetUserID: session.TargetID, Action: session.Action, Reason: session.Reason, Duration: session.Duration, DeleteMessageDuration: session.DeleteMessageDuration,
