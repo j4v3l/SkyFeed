@@ -37,6 +37,11 @@ agent that stops reporting for two minutes appears offline and drops out of
 live views until a fresh delivery arrives. Agent retries retain the original
 signature until the delivery expires, then resume with the latest queued sample.
 After an outage, use `/feeders test` to check the last accepted delivery.
+When replacing an agent key, stop the old sender, rotate its invitation and
+enroll the replacement privately. Start a single sender and verify that the
+newest aircraft appear under the original feeder name. Replacing credentials
+discards unsent frames from the old identity. A restart reloads the persisted
+sequence for the enrolled sender.
 
 SkyFeed retains the last good snapshot, marks each source independently, and
 does not replace state with empty, malformed, non-2xx, or oversized payloads.
@@ -134,6 +139,16 @@ Stop the application before `restore`. Use a standalone SkyFeed backup. The
 restore command checks the staged copy before moving the current database and
 its WAL/SHM files to a shared timestamped rollback prefix. If only orphaned
 sidecars remain, preserve them for recovery before retrying.
+
+### Test a candidate image
+
+Use `sh test/recovery/check-image.sh skyfeed:ci` with a locally built image.
+The container check in CI runs this same procedure. It creates a disposable
+Docker volume, initializes a clean database, takes a backup, verifies it from
+a read-only mount with a separate work directory, restores it and reopens the
+database. It uses synthetic configuration and disables network access. It
+does not test your production backup. Verify that file separately and rehearse
+restoring it to an isolated environment.
 
 ## Upgrade and rollback
 
