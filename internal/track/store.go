@@ -48,6 +48,7 @@ type Summary struct {
 }
 
 type record struct {
+	coverage   []CoverageSpan
 	points     []Point
 	lastSeen   time.Time
 	generation uint64
@@ -102,7 +103,7 @@ func (store *Store) Observe(snapshot *domain.Snapshot) {
 	store.generation++
 	for _, aircraft := range snapshot.Aircraft {
 		icao := strings.ToUpper(strings.TrimSpace(aircraft.ICAO))
-		if icao == "" || !aircraft.HasDistance {
+		if icao == "" || (!aircraft.HasDistance && len(aircraft.SeenBy) == 0) {
 			continue
 		}
 		recordValue, exists := store.records[icao]
@@ -119,14 +120,21 @@ func (store *Store) Observe(snapshot *domain.Snapshot) {
 				}
 				store.deleteLocked(oldICAO, oldRecord)
 			}
-			recordValue = &record{points: make([]Point, 0, min(store.maxPoints, 32))}
+			recordValue = &record{}
 			recordValue.element = store.order.PushFront(icao)
 			store.records[icao] = recordValue
 		} else {
 			store.order.MoveToFront(recordValue.element)
 		}
+		recordValue.observeCoverage(now, aircraft.SeenBy, recordValue.generation+1 != store.generation, store.sampleInterval)
 		recordValue.generation = store.generation
 		recordValue.lastSeen = now
+		if !aircraft.HasDistance {
+			continue
+		}
+		if recordValue.points == nil {
+			recordValue.points = make([]Point, 0, min(store.maxPoints, 32))
+		}
 		recordValue.points = append(recordValue.points, Point{
 			At:             now,
 			DistanceNM:     aircraft.DistanceNM,
@@ -181,7 +189,8 @@ func (store *Store) pruneLocked(now time.Time) {
 			recordValue.points = recordValue.points[:len(recordValue.points)-first]
 			recordValue.plot = nil
 		}
-		if recordValue.lastSeen.Before(cutoff) || len(recordValue.points) == 0 {
+		recordValue.expireCoverage(cutoff)
+		if recordValue.lastSeen.Before(cutoff) || (len(recordValue.points) == 0 && len(recordValue.coverage) == 0) {
 			store.deleteLocked(icao, recordValue)
 		}
 	}

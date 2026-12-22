@@ -160,9 +160,7 @@ func (store *Store) CreateFeederEnrollment(ctx context.Context, enrollment stora
 	return createFeederEnrollment(ctx, store.db, enrollment)
 }
 
-func createFeederEnrollment(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, enrollment storage.FeederEnrollment) error {
+func createFeederEnrollment(ctx context.Context, db sqlExecutor, enrollment storage.FeederEnrollment) error {
 	if len(enrollment.TokenHash) != 32 {
 		return errors.New("enrollment token hash must be 32 bytes")
 	}
