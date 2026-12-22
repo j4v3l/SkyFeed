@@ -24,6 +24,8 @@ import (
 const credentialFileName = "credentials.json"
 const agentUserAgent = "SkyFeed-Agent/dev (github.com/j4v3l/SkyFeed)"
 
+var errDeliveryExpired = errors.New("pending snapshot expired")
+
 type Credentials struct {
 	FeederID   domain.FeederID    `json:"feeder_id"`
 	PrivateKey ed25519.PrivateKey `json:"private_key"`
@@ -159,13 +161,20 @@ func (client *Client) Send(ctx context.Context, snapshot *domain.Snapshot) error
 	if client.encoder == nil {
 		return errors.New("agent client is closed")
 	}
+	now := client.now().UTC()
+	// Retry byte-for-byte while the server can still accept this delivery.
+	// Never re-sign an old observation as a new one after a prolonged outage.
+	if client.pending != nil && now.Sub(client.pending.SentAt) > DefaultMaxClockSkew {
+		client.pending = nil
+		return errDeliveryExpired
+	}
 	if client.pending == nil {
 		payload, err := client.encoder.Encode(snapshot)
 		if err != nil {
 			return err
 		}
 		nextSequence := client.credential.Sequence + 1
-		envelope, err := SignEnvelope(client.credential.PrivateKey, client.credential.FeederID, nextSequence, client.now().UTC(), payload)
+		envelope, err := SignEnvelope(client.credential.PrivateKey, client.credential.FeederID, nextSequence, now, payload)
 		if err != nil {
 			return err
 		}

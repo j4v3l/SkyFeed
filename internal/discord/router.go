@@ -305,6 +305,10 @@ func (router *Router) snapshotFor(guildID uint64, raw string) (*domain.Snapshot,
 	}
 	for _, feeder := range provider.ListFeeders() {
 		if feeder.ID == selected {
+			switch feeder.Health {
+			case domain.HealthOffline, domain.HealthStale, domain.HealthDisabled:
+				return nil, selected, fmt.Errorf("%s is %s and has no live snapshot", feeder.DisplayName, feeder.Health)
+			}
 			return nil, selected, fmt.Errorf("%s has not delivered a live snapshot yet", feeder.DisplayName)
 		}
 	}

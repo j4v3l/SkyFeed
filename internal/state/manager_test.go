@@ -1,8 +1,10 @@
 package state
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/domain"
@@ -130,10 +132,10 @@ func BenchmarkPublishOneThousandAircraft(b *testing.B) {
 func BenchmarkCommunityPipelineHundredFeeders(b *testing.B) {
 	manager := NewFeederManager(time.Second)
 	now := time.Unix(1_800_000_000, 0)
-	manager.now = func() time.Time {
-		now = now.Add(track.DefaultSampleInterval)
-		return now
-	}
+	// The input fixtures represent the same 100 active feeders on every iteration.
+	// Only advance the observer clock so that every iteration samples tracks.
+	manager.now = func() time.Time { return now }
+	sampleTime := now
 	for feederIndex := range 100 {
 		id := domain.FeederID(fmt.Sprintf("feed-%03d", feederIndex))
 		_ = manager.Register(domain.FeederDescriptor{ID: id, DisplayName: string(id), Enabled: true, SourceKind: domain.FeederSourceAgent})
@@ -153,13 +155,18 @@ func BenchmarkCommunityPipelineHundredFeeders(b *testing.B) {
 	ruleEngine := rules.NewEngine(ruleSet, nil)
 	trackStore := track.NewStore()
 	manager.SetAggregateObserver(func(snapshot *domain.Snapshot) {
-		ruleEngine.Evaluate(snapshot)
-		trackStore.Observe(snapshot)
+		sampleTime = sampleTime.Add(track.DefaultSampleInterval)
+		sample := *snapshot
+		sample.PublishedAt = sampleTime
+		ruleEngine.Evaluate(&sample)
+		trackStore.Observe(&sample)
 	})
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		manager.Rebuild()
+		if got := len(manager.Rebuild().Aircraft); got != 12_625 {
+			b.Fatalf("got %d unique aircraft from 100 overlapping feeders", got)
+		}
 	}
 }
 
@@ -171,5 +178,75 @@ func feederSnapshot(id domain.FeederID, fetched time.Time, aircraft []domain.Air
 	return &domain.Snapshot{
 		FeederID: id, FetchedAt: fetched, PublishedAt: fetched, Aircraft: aircraft, ByICAO: byICAO,
 		Health: domain.Health{Aircraft: domain.SourceHealth{Status: domain.HealthHealthy}, Stats: domain.SourceHealth{Status: domain.HealthHealthy}},
+	}
+}
+
+func TestSilentAgentExpiresWithoutFurtherPublications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := NewFeederManager(time.Millisecond)
+		if err := manager.Register(domain.FeederDescriptor{ID: "north", Enabled: true, SourceKind: domain.FeederSourceAgent}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { _ = manager.Run(ctx) }()
+		now := time.Now()
+		// A remote clock ahead of the server cannot extend the expiry.
+		first := feederSnapshot("north", now.Add(time.Minute), []domain.Aircraft{{ICAO: "ABC123", Squawk: "7700"}})
+		manager.Publish("north", first)
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		original := manager.Current()
+		if len(original.Aircraft) != 1 {
+			t.Fatal("agent was not published")
+		}
+		time.Sleep(agentDeliveryTimeout)
+		synctest.Wait()
+		if snapshot := manager.Current(); len(snapshot.Aircraft) != 0 || len(snapshot.Feeders) != 1 || snapshot.Feeders[0].Health != domain.HealthOffline {
+			t.Fatalf("expired aggregate = %+v", snapshot)
+		}
+		if _, ok := manager.Feeder("north"); ok || manager.ListFeeders()[0].Aircraft != 0 {
+			t.Fatal("expired agent remained in a scoped view")
+		}
+		if len(original.Aircraft) != 1 || first.PublishedAt != now.Add(time.Minute) {
+			t.Fatal("expiry mutated a prior snapshot")
+		}
+		manager.Publish("north", feederSnapshot("north", time.Now(), []domain.Aircraft{{ICAO: "DEF456"}}))
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		if _, ok := manager.Current().LookupICAO("DEF456"); !ok {
+			t.Fatal("fresh publication did not restore coverage")
+		}
+	})
+}
+
+func TestFeederAdministrationDuringPublication(t *testing.T) {
+	manager := NewFeederManager(time.Millisecond)
+	desc := domain.FeederDescriptor{ID: "north", Enabled: true, SourceKind: domain.FeederSourceAgent}
+	if err := manager.Register(desc); err != nil {
+		t.Fatal(err)
+	}
+	frame := feederSnapshot("north", time.Now(), []domain.Aircraft{{ICAO: "ABC123"}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			manager.Publish("north", frame)
+			manager.Feeder("north")
+		}
+	}()
+	for i := range 1000 {
+		desc.Enabled = i%2 == 0
+		if err := manager.Register(desc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	desc.Enabled = true
+	if err := manager.Register(desc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manager.Feeder(desc.ID); ok || len(manager.Rebuild().Aircraft) != 0 {
+		t.Fatal("re-enabling restored pre-disable aircraft")
 	}
 }

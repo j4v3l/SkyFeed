@@ -199,7 +199,7 @@ type Repository interface {
 	CreateFeederEnrollment(context.Context, FeederEnrollment) error
 	ConsumeFeederEnrollment(context.Context, []byte, []byte, time.Time) (Feeder, error)
 	RevokeFeeder(context.Context, domain.FeederID, time.Time) error
-	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, time.Time) (SequenceAcceptance, error)
+	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, []byte, time.Time) (SequenceAcceptance, error)
 	UpsertUserPreference(context.Context, UserPreference) error
 	UserPreference(context.Context, uint64, uint64) (UserPreference, error)
 	UpsertChannelBinding(context.Context, ChannelBinding) error

@@ -47,20 +47,24 @@ func TestFeederEnrollmentSequenceAndRevocation(t *testing.T) {
 		t.Fatalf("reused enrollment error = %v", err)
 	}
 	payloadHash := sha256.Sum256([]byte("payload-one"))
-	if result, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, payloadHash[:], now.Add(3*time.Minute)); err != nil || result != storage.SequenceAccepted {
+	otherKey := bytes.Repeat([]byte{2}, 32)
+	if _, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, payloadHash[:], otherKey, now.Add(3*time.Minute)); !errors.Is(err, storage.ErrSequenceRejected) {
+		t.Fatalf("key changed during verification: %v", err)
+	}
+	if result, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, payloadHash[:], publicKey, now.Add(3*time.Minute)); err != nil || result != storage.SequenceAccepted {
 		t.Fatalf("first sequence result=%v err=%v", result, err)
 	}
-	if result, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, payloadHash[:], now.Add(4*time.Minute)); err != nil || result != storage.SequenceDuplicate {
+	if result, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, payloadHash[:], publicKey, now.Add(4*time.Minute)); err != nil || result != storage.SequenceDuplicate {
 		t.Fatalf("duplicate sequence result=%v err=%v", result, err)
 	}
 	altered := sha256.Sum256([]byte("altered"))
-	if _, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, altered[:], now.Add(5*time.Minute)); !errors.Is(err, storage.ErrSequenceRejected) {
+	if _, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 1, altered[:], publicKey, now.Add(5*time.Minute)); !errors.Is(err, storage.ErrSequenceRejected) {
 		t.Fatalf("altered replay error = %v", err)
 	}
 	if err := store.RevokeFeeder(ctx, feeder.Descriptor.ID, now.Add(6*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 2, altered[:], now.Add(7*time.Minute)); !errors.Is(err, storage.ErrSequenceRejected) {
+	if _, err := store.AcceptFeederSequence(ctx, feeder.Descriptor.ID, 2, altered[:], publicKey, now.Add(7*time.Minute)); !errors.Is(err, storage.ErrSequenceRejected) {
 		t.Fatalf("revoked sequence error = %v", err)
 	}
 }

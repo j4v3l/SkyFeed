@@ -7,9 +7,12 @@ import (
 
 	"github.com/j4v3l/SkyFeed/internal/config"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/health"
 	"github.com/j4v3l/SkyFeed/internal/source"
 	"github.com/j4v3l/SkyFeed/internal/source/airplaneslive"
 	"github.com/j4v3l/SkyFeed/internal/source/readsb"
+	"github.com/j4v3l/SkyFeed/internal/state"
+	"github.com/j4v3l/SkyFeed/internal/telemetry"
 )
 
 const readsbTimeout = 2 * time.Second
@@ -72,4 +75,23 @@ func configureSources(cfg config.Config) (configuredSources, error) {
 		Stats:    readsbClient,
 	}
 	return configured, nil
+}
+
+// Only the configured local sources own process readiness and source metrics.
+// Community agents publish directly to the manager, bypassing this callback.
+func localPublisher(manager *state.FeederManager, metrics *telemetry.Metrics, healthState *health.State, initialized func(bool)) state.PublishFunc {
+	return func(snapshot *domain.Snapshot) {
+		age := time.Duration(0)
+		if !snapshot.FetchedAt.IsZero() {
+			age = time.Since(snapshot.FetchedAt)
+		}
+		metrics.ObserveSnapshot(len(snapshot.Aircraft), age)
+		metrics.SetActiveAircraftProvider(snapshot.ActiveProvider)
+		metrics.SetSourceHealth(snapshot.Health)
+		healthState.SetComponent("aircraft_source", string(snapshot.Health.Aircraft.Status), sourceHealthMessage(snapshot.Health.Aircraft))
+		healthState.SetComponent("receiver_source", string(snapshot.Health.Receiver.Status), sourceHealthMessage(snapshot.Health.Receiver))
+		healthState.SetComponent("stats_source", string(snapshot.Health.Stats.Status), sourceHealthMessage(snapshot.Health.Stats))
+		initialized(sourcesInitialized(snapshot.Health))
+		manager.Publish(domain.FeederLocal, snapshot)
+	}
 }

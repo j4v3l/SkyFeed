@@ -11,6 +11,9 @@ import (
 
 	"github.com/j4v3l/SkyFeed/internal/config"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/health"
+	"github.com/j4v3l/SkyFeed/internal/state"
+	"github.com/j4v3l/SkyFeed/internal/telemetry"
 )
 
 func TestRunStopsAfterCancellation(t *testing.T) {
@@ -206,5 +209,34 @@ func TestConfigureSourcesKeepsReadsbMetadataAndOrderedAircraftFallback(t *testin
 		configured.AirplanesLive.Capabilities().Supports(domain.CapabilityReceiver) ||
 		!configured.AirplanesLive.Capabilities().Supports(domain.CapabilityAircraft) {
 		t.Fatalf("airplanes.live capabilities are incorrect")
+	}
+}
+
+func TestLocalReadinessIsIndependentOfCommunityHealth(t *testing.T) {
+	now := time.Now()
+	manager := state.NewFeederManager(time.Second)
+	for _, feeder := range []domain.FeederDescriptor{
+		{ID: domain.FeederLocal, SourceKind: domain.FeederSourceLocal, Enabled: true},
+		{ID: "north", SourceKind: domain.FeederSourceAgent, Enabled: true},
+	} {
+		if err := manager.Register(feeder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := health.NewState(now)
+	publishLocal := localPublisher(manager, telemetry.NewMetrics(now), status, status.SetReady)
+	healthy := &domain.Snapshot{FetchedAt: now, Health: domain.Health{
+		Aircraft: domain.SourceHealth{Status: domain.HealthHealthy, LastSuccess: now},
+		Receiver: domain.SourceHealth{Status: domain.HealthDisabled},
+		Stats:    domain.SourceHealth{Status: domain.HealthDisabled},
+	}}
+	offline := &domain.Snapshot{Health: domain.Health{Aircraft: domain.SourceHealth{Status: domain.HealthOffline}}}
+	publishLocal(offline)
+	if !manager.Publish("north", healthy) || status.View(now).Ready {
+		t.Fatal("remote feeder initialized local readiness")
+	}
+	publishLocal(healthy)
+	if !manager.Publish("north", offline) || !status.View(now).Ready || status.View(now).Components["aircraft_source"].Status != "healthy" {
+		t.Fatal("remote outage changed local source status")
 	}
 }
