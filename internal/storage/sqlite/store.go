@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,16 @@ func Open(ctx context.Context, databasePath string) (*Store, error) {
 	}
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
 		return nil, fmt.Errorf("create SQLite directory: %w", err)
+	}
+	// Create new databases privately even when the parent directory is shared.
+	// Leave permissions on existing operator-managed files intact.
+	file, err := os.OpenFile(databasePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		if err := file.Close(); err != nil {
+			return nil, fmt.Errorf("close new SQLite file: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("create SQLite file: %w", err)
 	}
 	db, err := sql.Open("sqlite", databasePath)
 	if err != nil {
@@ -923,9 +934,46 @@ func (store *Store) Backup(ctx context.Context, destination string) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return fmt.Errorf("create backup directory: %w", err)
 	}
-	quoted := strings.ReplaceAll(destination, "'", "''")
-	if _, err := store.db.ExecContext(ctx, "VACUUM INTO '"+quoted+"'"); err != nil {
+	// SQLite normally creates the destination using the process umask.
+	// Stage with owner-only permissions and publish without replacing an existing file.
+	staged, err := os.CreateTemp(filepath.Dir(destination), ".skyfeed-backup-*.db")
+	if err != nil {
+		return fmt.Errorf("create backup file: %w", err)
+	}
+	defer os.Remove(staged.Name())
+	if err := staged.Close(); err != nil {
+		return fmt.Errorf("close backup file: %w", err)
+	}
+	if _, err := store.db.ExecContext(ctx, "VACUUM INTO ?", staged.Name()); err != nil {
 		return fmt.Errorf("backup SQLite: %w", err)
+	}
+	if err := os.Link(staged.Name(), destination); err != nil {
+		return fmt.Errorf("publish backup: %w", err)
+	}
+	return nil
+}
+
+func validateBackup(ctx context.Context, path string) error {
+	// Validate the exact standalone copy that will be activated, without WAL sidecars.
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
+	backup, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return fmt.Errorf("open backup: %w", err)
+	}
+	defer backup.Close()
+	var integrity string
+	if err := backup.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil {
+		return fmt.Errorf("check backup integrity: %w", err)
+	}
+	if integrity != "ok" {
+		return errors.New("backup failed SQLite integrity check")
+	}
+	// Both tables have been present since SkyFeed's first migration.
+	var recognized bool
+	err = backup.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)
+		AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'guild_settings')`).Scan(&recognized)
+	if err != nil || !recognized {
+		return errors.New("backup is not a SkyFeed database")
 	}
 	return nil
 }
@@ -935,16 +983,6 @@ func (store *Store) Backup(ctx context.Context, destination string) error {
 func Restore(ctx context.Context, backupPath, databasePath string) (string, error) {
 	if !filepath.IsAbs(backupPath) || !filepath.IsAbs(databasePath) {
 		return "", errors.New("SQLite restore paths must be absolute")
-	}
-	backup, err := sql.Open("sqlite", "file:"+backupPath+"?mode=ro")
-	if err != nil {
-		return "", fmt.Errorf("open backup: %w", err)
-	}
-	var integrity string
-	err = backup.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity)
-	_ = backup.Close()
-	if err != nil || integrity != "ok" {
-		return "", fmt.Errorf("backup integrity check failed: result=%q error=%w", integrity, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
 		return "", err
@@ -976,10 +1014,13 @@ func Restore(ctx context.Context, backupPath, databasePath string) (string, erro
 	if err := temporary.Close(); err != nil {
 		return "", fmt.Errorf("close restore: %w", err)
 	}
+	if err := validateBackup(ctx, temporaryPath); err != nil {
+		return "", err
+	}
 	preserved := ""
 	preservedSidecars := make(map[string]string)
 	if _, err := os.Stat(databasePath); err == nil {
-		preserved = databasePath + ".pre-restore-" + time.Now().UTC().Format("20060102T150405Z")
+		preserved = databasePath + ".pre-restore-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 		if err := os.Rename(databasePath, preserved); err != nil {
 			return "", fmt.Errorf("preserve current database: %w", err)
 		}
@@ -998,6 +1039,12 @@ func Restore(ctx context.Context, backupPath, databasePath string) (string, erro
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
+	} else {
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Lstat(databasePath + suffix); !errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("cannot restore over orphaned SQLite sidecar %s", suffix)
+			}
+		}
 	}
 	if err := os.Rename(temporaryPath, databasePath); err != nil {
 		if preserved != "" {
