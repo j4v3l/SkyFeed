@@ -18,6 +18,15 @@
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+
+      # Keep the package and dev shell on the go.mod patch until nixpkgs catches up.
+      goFor = pkgs: pkgs.go_1_27.overrideAttrs (final: _: {
+        version = "1.27.5";
+        src = pkgs.fetchurl {
+          url = "https://go.dev/dl/go${final.version}.src.tar.gz";
+          hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+        };
+      });
     in
     {
       overlays.default = final: prev: {
@@ -32,7 +41,7 @@
         let
           skyfeed = pkgs.callPackage ./nix/packages.nix {
             inherit self;
-            buildGoModule = pkgs.buildGo127Module;
+            buildGoModule = pkgs.buildGo127Module.override { go = goFor pkgs; };
           };
         in
         {
@@ -73,6 +82,7 @@
         {
           default = import ./nix/devshell.nix {
             inherit pkgs;
+            go = goFor pkgs;
             packages = self.packages.${system};
           };
         }

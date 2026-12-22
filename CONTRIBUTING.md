@@ -18,7 +18,7 @@ Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
-Requirements: Go **1.27.0** (see `go.mod`), Docker optional for Compose smoke
+Requirements: Go **1.27.5** (see `go.mod`), Docker optional for Compose smoke
 tests.
 
 ```sh

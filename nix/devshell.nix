@@ -1,9 +1,9 @@
-{ pkgs, packages }:
+{ pkgs, packages, go }:
 
 pkgs.mkShell {
-  packages = with pkgs; [
-    go_1_27
-    gopls
+  packages = [
+    go
+    pkgs.gopls
     packages.skyfeed
   ];
 
