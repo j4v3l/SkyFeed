@@ -204,6 +204,8 @@ type Repository interface {
 	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, []byte, time.Time) (SequenceAcceptance, error)
 	UpsertUserPreference(context.Context, UserPreference) error
 	UserPreference(context.Context, uint64, uint64) (UserPreference, error)
+	SetQuietHours(context.Context, uint64, uint64, domain.QuietHours) error
+	QuietHours(context.Context, uint64, uint64) (domain.QuietHours, error)
 	UpsertChannelBinding(context.Context, ChannelBinding) error
 	ChannelBindings(context.Context, uint64) ([]ChannelBinding, error)
 	UpsertRoleBinding(context.Context, RoleBinding) error

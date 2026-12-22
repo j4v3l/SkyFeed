@@ -241,7 +241,7 @@ func (engine *Engine) Evaluate(snapshot *domain.Snapshot) ([]domain.Alert, []dom
 // receiver evaluation. These rules are always best-effort and can never create
 // emergency alerts.
 func (engine *Engine) EvaluateEnrichment(value domain.Enrichment, aircraft domain.Aircraft, observedAt time.Time) ([]domain.Alert, []domain.AlertState) {
-	if aircraft.ICAO == "" || value.ICAO == "" {
+	if aircraft.ICAO == "" || value.ICAO != aircraft.ICAO || value.Stale {
 		return nil, nil
 	}
 	index := engine.index.Load()
@@ -253,41 +253,41 @@ func (engine *Engine) EvaluateEnrichment(value domain.Enrichment, aircraft domai
 	}
 	alerts := make([]domain.Alert, 0, 1)
 	updates := make([]domain.AlertState, 0, 2)
-	actualScope := domain.FeederLocal
-	if len(aircraft.SeenBy) == 1 {
-		actualScope = aircraft.SeenBy[0]
-	} else if len(aircraft.SeenBy) > 1 {
-		actualScope = domain.FeederAll
-	}
-	scoped := index.scope(actualScope)
-	if scoped == nil {
-		return nil, nil
-	}
-	runtime := engine.scope(actualScope)
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	runtime.sequence++
-	sequence := runtime.sequence
-	metadata := value.Aircraft
-	operator, owner, aircraftType := "", "", ""
-	if value.Found && metadata != nil {
-		operator = strings.ToUpper(strings.TrimSpace(metadata.OperatorFlag))
-		owner = strings.ToUpper(strings.TrimSpace(metadata.Owner))
-		aircraftType = strings.ToUpper(strings.TrimSpace(firstNonEmpty(metadata.ICAOType, metadata.AircraftType)))
-	}
-	for expected, rules := range scoped.operator {
-		for _, rule := range rules {
-			alerts, updates = match(runtime.states, rule, actualScope, aircraft, operator != "" && operator == expected, observedAt, sequence, alerts, updates)
+	operator, owner, aircraftType := watchMetadata(value)
+	// An aggregate observation belongs both to the community view and to
+	// each reporting feeder, even when only one receiver currently sees it.
+	evaluate := func(actualScope domain.FeederID) {
+		scoped := index.scope(actualScope)
+		if scoped == nil || (len(scoped.operator) == 0 && len(scoped.owner) == 0 && len(scoped.aircraftType) == 0) {
+			return
+		}
+		runtime := engine.scope(actualScope)
+		runtime.mu.Lock()
+		defer runtime.mu.Unlock()
+		runtime.sequence++
+		sequence := runtime.sequence
+		for expected, rules := range scoped.operator {
+			for _, rule := range rules {
+				alerts, updates = match(runtime.states, rule, actualScope, aircraft, operator != "" && operator == expected, observedAt, sequence, alerts, updates)
+			}
+		}
+		for expected, rules := range scoped.owner {
+			for _, rule := range rules {
+				alerts, updates = match(runtime.states, rule, actualScope, aircraft, owner != "" && owner == expected, observedAt, sequence, alerts, updates)
+			}
+		}
+		for expected, rules := range scoped.aircraftType {
+			for _, rule := range rules {
+				alerts, updates = match(runtime.states, rule, actualScope, aircraft, aircraftType != "" && aircraftType == expected, observedAt, sequence, alerts, updates)
+			}
 		}
 	}
-	for expected, rules := range scoped.owner {
-		for _, rule := range rules {
-			alerts, updates = match(runtime.states, rule, actualScope, aircraft, owner != "" && owner == expected, observedAt, sequence, alerts, updates)
-		}
-	}
-	for expected, rules := range scoped.aircraftType {
-		for _, rule := range rules {
-			alerts, updates = match(runtime.states, rule, actualScope, aircraft, aircraftType != "" && aircraftType == expected, observedAt, sequence, alerts, updates)
+	if len(aircraft.SeenBy) == 0 {
+		evaluate(domain.FeederLocal)
+	} else {
+		evaluate(domain.FeederAll)
+		for _, id := range aircraft.SeenBy {
+			evaluate(id)
 		}
 	}
 	return alerts, updates
@@ -347,9 +347,13 @@ func matchRecord(states map[stateKey]stateRecord, key stateKey, record stateReco
 	canFire := !record.state.Active && record.state.ConsecutiveMatches >= minimum && (record.state.LastFiredAt.IsZero() || now.Sub(record.state.LastFiredAt) >= rule.rule.Cooldown)
 	if canFire {
 		record.state.Active = true
-		record.state.LastFiredAt = now
 		changed = true
-		alerts = append(alerts, buildAlert(rule, actualScope, aircraft, now))
+		// Remember the transition without starting a cooldown or replaying a
+		// backlog when quiet hours end. Emergency evaluation is independent.
+		if rule.rule.ServerScope || !rule.rule.QuietHours.Contains(now) {
+			record.state.LastFiredAt = now
+			alerts = append(alerts, buildAlert(rule, actualScope, aircraft, now))
+		}
 	}
 	states[key] = record
 	if changed {

@@ -54,3 +54,24 @@ func BenchmarkADSBDBCache(b *testing.B) {
 		_, _, _, _ = cache.Get("ABC123|SKY123")
 	}
 }
+
+func TestPreviewDoesNotRefreshCacheOrQueryProvider(t *testing.T) {
+	stub := &enricherStub{}
+	service := NewService(stub, DefaultConfig())
+	now := time.Now()
+	service.cache.entries.now = func() time.Time { return now }
+	service.cache.Set("ABC123|SKY123", domain.Enrichment{ICAO: "ABC123", Found: true, Aircraft: &domain.AircraftMetadata{ICAOType: "B738"}}, nil, time.Minute, time.Hour)
+	if _, ok := service.Preview("ABC123", "SKY123"); !ok {
+		t.Fatal("fresh data missing")
+	}
+	now = now.Add(2 * time.Minute)
+	if _, ok := service.Preview("ABC123", "SKY123"); ok {
+		t.Fatal("stale preview")
+	}
+	if _, ok := service.Preview("DEF456", "SKY456"); ok {
+		t.Fatal("absent preview")
+	}
+	if stub.calls.Load() != 0 || service.Stats().Enqueued != 0 {
+		t.Fatal("preview requested provider data")
+	}
+}

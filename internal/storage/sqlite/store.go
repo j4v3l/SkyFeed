@@ -273,17 +273,21 @@ func (store *Store) DeleteWatchRule(ctx context.Context, id int64, guildID uint6
 }
 
 func (store *Store) WatchRules(ctx context.Context, guildID, userID uint64, limit int) ([]domain.WatchRule, error) {
-	return store.watchRules(ctx, `guild_id=? AND (server_scope=1 OR user_id=?)`, []any{guildID, userID}, limit)
+	return store.watchRules(ctx, `w.guild_id=? AND (w.server_scope=1 OR w.user_id=?)`, []any{guildID, userID}, limit)
 }
 
 func (store *Store) AllWatchRules(ctx context.Context, guildID uint64, limit int) ([]domain.WatchRule, error) {
-	return store.watchRules(ctx, `guild_id=?`, []any{guildID}, limit)
+	return store.watchRules(ctx, `w.guild_id=?`, []any{guildID}, limit)
 }
 
 func (store *Store) watchRules(ctx context.Context, predicate string, arguments []any, limit int) ([]domain.WatchRule, error) {
 	limit = min(max(limit, 1), 500)
 	arguments = append(arguments, limit)
-	query := `SELECT id, guild_id, feeder_scope, user_id, server_scope, rule_type, rule_value, enabled, cooldown_seconds, minimum_observations, enter_threshold, exit_threshold, best_effort_enrichment, created_at, updated_at FROM watch_rules WHERE ` + predicate + ` ORDER BY id LIMIT ?`
+	// Load schedules with the rule index. The live evaluation path never queries SQLite.
+	query := `SELECT w.id, w.guild_id, w.feeder_scope, w.user_id, w.server_scope, w.rule_type, w.rule_value, w.enabled, w.cooldown_seconds, w.minimum_observations, w.enter_threshold, w.exit_threshold, w.best_effort_enrichment, w.created_at, w.updated_at,
+ COALESCE(q.start_minute,0), COALESCE(q.end_minute,0), COALESCE(q.timezone,'')
+ FROM watch_rules w LEFT JOIN quiet_hours q ON w.server_scope=0 AND w.guild_id=q.guild_id AND w.user_id=q.user_id
+ WHERE ` + predicate + ` ORDER BY w.id LIMIT ?`
 	rows, err := store.db.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("list watch rules: %w", err)
@@ -292,10 +296,18 @@ func (store *Store) watchRules(ctx context.Context, predicate string, arguments 
 	result := make([]domain.WatchRule, 0, min(limit, 32))
 	for rows.Next() {
 		var rule domain.WatchRule
+		var start, end int
+		var zone string
 		var cooldown int64
 		var created, updated string
-		if err := rows.Scan(&rule.ID, &rule.GuildID, &rule.FeederScope, &rule.UserID, &rule.ServerScope, &rule.Type, &rule.Value, &rule.Enabled, &cooldown, &rule.MinimumObservations, &rule.EnterThreshold, &rule.ExitThreshold, &rule.BestEffortEnrichment, &created, &updated); err != nil {
+		if err := rows.Scan(&rule.ID, &rule.GuildID, &rule.FeederScope, &rule.UserID, &rule.ServerScope, &rule.Type, &rule.Value, &rule.Enabled, &cooldown, &rule.MinimumObservations, &rule.EnterThreshold, &rule.ExitThreshold, &rule.BestEffortEnrichment, &created, &updated, &start, &end, &zone); err != nil {
 			return nil, fmt.Errorf("scan watch rule: %w", err)
+		}
+		if zone != "" {
+			rule.QuietHours, err = domain.NewQuietHours(start, end, zone)
+			if err != nil {
+				return nil, fmt.Errorf("load quiet hours: %w", err)
+			}
 		}
 		rule.Cooldown = time.Duration(cooldown) * time.Second
 		rule.CreatedAt, err = parseTime(created)

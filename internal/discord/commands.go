@@ -7,7 +7,7 @@ import (
 	"github.com/disgoorg/omit"
 )
 
-const CommandSchemaVersion = 17
+const CommandSchemaVersion = 18
 
 const LookupAircraftCommand = "Lookup aircraft"
 const DeleteMessageCommand = "Delete with SkyFeed"
@@ -128,7 +128,13 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 			},
 		},
 		disgocord.SlashCommandCreate{Name: "privacy", Description: "Show how SkyFeed shares provider data in this server"},
-		disgocord.SlashCommandCreate{Name: "preferences", Description: "Configure your personal SkyFeed display", Options: []disgocord.ApplicationCommandOption{
+		disgocord.SlashCommandCreate{Name: "preferences", Description: "Configure your private views and personal watch notifications", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionSubCommand{Name: "quiet-hours", Description: "View your daily schedule, set a window for personal watches, or clear it", Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "start", Description: "Inclusive start in 24-hour HH:MM", MinLength: intPtr(5), MaxLength: intPtr(5)},
+				disgocord.ApplicationCommandOptionString{Name: "end", Description: "Exclusive end in 24-hour HH:MM. May cross midnight", MinLength: intPtr(5), MaxLength: intPtr(5)},
+				disgocord.ApplicationCommandOptionString{Name: "timezone", Description: "IANA time zone such as America/New_York (defaults to UTC)", MaxLength: intPtr(64)},
+				disgocord.ApplicationCommandOptionBool{Name: "clear", Description: "Remove your daily quiet hours"},
+			}},
 			disgocord.ApplicationCommandOptionSubCommand{Name: "units", Description: "Choose your preferred units", Options: []disgocord.ApplicationCommandOption{
 				disgocord.ApplicationCommandOptionString{Name: "system", Description: "Unit system", Required: true, Choices: unitChoices()},
 			}},
@@ -202,6 +208,11 @@ func validateDesiredCommands(commands []disgocord.ApplicationCommandCreate) erro
 
 func watchOptions() []disgocord.ApplicationCommandOption {
 	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionSubCommand{Name: "preview", Description: "Try a personal watch on live aircraft without saving it or sending alerts", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionString{Name: "kind", Description: "Rule type", Required: true, Choices: ruleKindChoices()},
+			disgocord.ApplicationCommandOptionString{Name: "value", Description: "Normalized rule value", Required: true, MinLength: intPtr(1), MaxLength: intPtr(64)},
+			feederOption(),
+		}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add a watch rule", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "kind", Description: "Rule type", Required: true, Choices: ruleKindChoices()},
 			disgocord.ApplicationCommandOptionString{Name: "value", Description: "Normalized rule value", Required: true, MinLength: intPtr(1), MaxLength: intPtr(64)},

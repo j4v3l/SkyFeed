@@ -30,6 +30,7 @@ type Session struct {
 	View                   string
 	Sort                   string
 	Query                  string
+	WatchKind              domain.RuleType
 	Squawk                 string
 	FeederID               domain.FeederID
 	Units                  domain.UnitSystem
