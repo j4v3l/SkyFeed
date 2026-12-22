@@ -4,7 +4,7 @@ SkyFeed ships a [Nix flake](https://nixos.org/manual/nix/stable/command-ref/new-
 
 ## Requirements
 
-- **Flake input:** `github:NixOS/nixpkgs/nixos-unstable` (Go **1.27** via `buildGo127Module`)
+- **Flake input:** `github:NixOS/nixpkgs/nixos-unstable` (Go **1.27** via `buildGo127Module`, with Go 1.27.5 pinned for both the package and dev shell)
 - **Stable nixpkgs channels** may ship an older default Go toolchain; pin unstable or override the builder if you fork the flake
 - **Platforms:** `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`
 
