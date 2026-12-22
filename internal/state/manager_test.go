@@ -132,10 +132,10 @@ func BenchmarkPublishOneThousandAircraft(b *testing.B) {
 func BenchmarkCommunityPipelineHundredFeeders(b *testing.B) {
 	manager := NewFeederManager(time.Second)
 	now := time.Unix(1_800_000_000, 0)
-	manager.now = func() time.Time {
-		now = now.Add(track.DefaultSampleInterval)
-		return now
-	}
+	// The input fixtures represent the same 100 active feeders on every iteration.
+	// Only advance the observer clock so that every iteration samples tracks.
+	manager.now = func() time.Time { return now }
+	sampleTime := now
 	for feederIndex := range 100 {
 		id := domain.FeederID(fmt.Sprintf("feed-%03d", feederIndex))
 		_ = manager.Register(domain.FeederDescriptor{ID: id, DisplayName: string(id), Enabled: true, SourceKind: domain.FeederSourceAgent})
@@ -155,13 +155,18 @@ func BenchmarkCommunityPipelineHundredFeeders(b *testing.B) {
 	ruleEngine := rules.NewEngine(ruleSet, nil)
 	trackStore := track.NewStore()
 	manager.SetAggregateObserver(func(snapshot *domain.Snapshot) {
-		ruleEngine.Evaluate(snapshot)
-		trackStore.Observe(snapshot)
+		sampleTime = sampleTime.Add(track.DefaultSampleInterval)
+		sample := *snapshot
+		sample.PublishedAt = sampleTime
+		ruleEngine.Evaluate(&sample)
+		trackStore.Observe(&sample)
 	})
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		manager.Rebuild()
+		if got := len(manager.Rebuild().Aircraft); got != 12_625 {
+			b.Fatalf("got %d unique aircraft from 100 overlapping feeders", got)
+		}
 	}
 }
 
