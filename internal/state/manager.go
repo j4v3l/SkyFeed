@@ -13,6 +13,9 @@ import (
 
 const DefaultAggregateInterval = 250 * time.Millisecond
 
+// Allow two missed polls even at the agent's slowest supported cadence.
+const agentDeliveryTimeout = 2 * time.Minute
+
 type SnapshotReader interface {
 	Current() *domain.Snapshot
 	Aggregate() *domain.Snapshot
@@ -90,6 +93,9 @@ func (manager *FeederManager) Register(descriptor domain.FeederDescriptor) error
 		manager.feeders[id] = entry
 	}
 	entry.descriptor = descriptor
+	if !descriptor.Enabled {
+		entry.snapshot.Store(nil)
+	}
 	manager.mu.Unlock()
 	manager.markDirty()
 	return nil
@@ -114,14 +120,19 @@ func (manager *FeederManager) Publish(id domain.FeederID, snapshot *domain.Snaps
 	}
 	manager.mu.RLock()
 	entry := manager.feeders[id]
-	manager.mu.RUnlock()
 	if entry == nil || !entry.descriptor.Enabled {
+		manager.mu.RUnlock()
 		return false
 	}
 	next := *snapshot
+	if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+		// Use the central receipt clock, independently of the agent clock.
+		next.PublishedAt = manager.now().UTC()
+	}
 	next.FeederID = id
 	next.Feeders = nil
 	entry.snapshot.Store(&next)
+	manager.mu.RUnlock()
 	manager.markDirty()
 	if manager.observer != nil {
 		manager.observer(id, &next)
@@ -153,26 +164,48 @@ func (manager *FeederManager) Feeder(id domain.FeederID) (*domain.Snapshot, bool
 		return manager.Aggregate(), true
 	}
 	manager.mu.RLock()
+	defer manager.mu.RUnlock()
 	entry := manager.feeders[id]
-	manager.mu.RUnlock()
 	if entry == nil {
 		return nil, false
 	}
-	snapshot := entry.snapshot.Load()
+	snapshot, _ := entry.view(manager.now())
 	return snapshot, snapshot != nil
+}
+
+// view is called under the registry read lock. Retain last contact for diagnostics
+// while removing silent agents from both scoped and aggregate live views.
+func (entry *feederEntry) view(now time.Time) (*domain.Snapshot, domain.FeederSummary) {
+	summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
+	if !entry.descriptor.Enabled {
+		summary.Health = domain.HealthDisabled
+		return nil, summary
+	}
+	snapshot := entry.snapshot.Load()
+	if snapshot == nil {
+		return nil, summary
+	}
+	summary.LastPublished = snapshot.PublishedAt
+	summary.Health = snapshot.Health.Aircraft.Status
+	if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+		if now.Sub(snapshot.PublishedAt) >= agentDeliveryTimeout {
+			summary.Health = domain.HealthOffline
+		}
+		if summary.Health == domain.HealthOffline || summary.Health == domain.HealthStale {
+			return nil, summary
+		}
+	}
+	summary.Aircraft = len(snapshot.Aircraft)
+	return snapshot, summary
 }
 
 func (manager *FeederManager) ListFeeders() []domain.FeederSummary {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
+	now := manager.now()
 	result := make([]domain.FeederSummary, 0, len(manager.feeders))
 	for _, entry := range manager.feeders {
-		summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
-		if snapshot := entry.snapshot.Load(); snapshot != nil {
-			summary.Health = snapshot.Health.Aircraft.Status
-			summary.LastPublished = snapshot.PublishedAt
-			summary.Aircraft = len(snapshot.Aircraft)
-		}
+		_, summary := entry.view(now)
 		result = append(result, summary)
 	}
 	slices.SortFunc(result, func(left, right domain.FeederSummary) int {
@@ -204,8 +237,12 @@ func (manager *FeederManager) Run(ctx context.Context) error {
 				timer.Reset(manager.interval)
 			}
 		case <-timer.C:
-			manager.Rebuild()
+			_, expiry := manager.rebuild()
 			pending = false
+			// Even if every producer stops, expire the next silent feeder.
+			if !expiry.IsZero() {
+				timer.Reset(max(manager.interval, expiry.Sub(manager.now())))
+			}
 		}
 	}
 }
@@ -213,6 +250,11 @@ func (manager *FeederManager) Run(ctx context.Context) error {
 // Rebuild is public for deterministic startup and benchmark tests. Normal
 // ingestion uses Run, which coalesces bursts to at most four builds per second.
 func (manager *FeederManager) Rebuild() *domain.Snapshot {
+	snapshot, _ := manager.rebuild()
+	return snapshot
+}
+
+func (manager *FeederManager) rebuild() (*domain.Snapshot, time.Time) {
 	type aggregateInput struct {
 		descriptor domain.FeederDescriptor
 		snapshot   *domain.Snapshot
@@ -221,16 +263,18 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	inputs := make([]aggregateInput, 0, len(manager.feeders))
 	feeders := make([]domain.FeederSummary, 0, len(manager.feeders))
 	totalObservations := 0
+	now := manager.now().UTC()
+	var expiry time.Time
 	for _, entry := range manager.feeders {
-		snapshot := entry.snapshot.Load()
-		summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
-		if snapshot != nil {
-			summary.Health = snapshot.Health.Aircraft.Status
-			summary.LastPublished = snapshot.PublishedAt
-			summary.Aircraft = len(snapshot.Aircraft)
-		}
+		snapshot, summary := entry.view(now)
 		feeders = append(feeders, summary)
-		if entry.descriptor.Enabled && snapshot != nil {
+		if snapshot != nil {
+			if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+				deadline := snapshot.PublishedAt.Add(agentDeliveryTimeout)
+				if expiry.IsZero() || deadline.Before(expiry) {
+					expiry = deadline
+				}
+			}
 			inputs = append(inputs, aggregateInput{descriptor: entry.descriptor, snapshot: snapshot})
 			totalObservations += len(snapshot.Aircraft)
 		}
@@ -365,7 +409,6 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	})
 	stats.TrackedAircraft = len(aircraft)
 	stats.FetchedAt = fetchedAt
-	now := manager.now().UTC()
 	next := &domain.Snapshot{
 		FeederID: domain.FeederAll, Feeders: feeders, Sequence: manager.sequence.Add(1), ActiveProvider: domain.ProviderUnknown,
 		Capabilities: capabilities, SourceGeneratedAt: generatedAt, FetchedAt: fetchedAt, PublishedAt: now,
@@ -376,7 +419,7 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	if manager.aggregateObserver != nil {
 		manager.aggregateObserver(next)
 	}
-	return next
+	return next, expiry
 }
 
 func betterObservationAt(candidate domain.Aircraft, candidateAt int64, current domain.Aircraft, currentAt int64) bool {

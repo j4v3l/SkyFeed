@@ -248,6 +248,10 @@ func (router *Router) mutateFeeder(ctx context.Context, request CommandRequest, 
 		if err := router.repository.RevokeFeeder(ctx, id, now); err != nil {
 			return responder.CreateMessage(errorMessage("The old agent key could not be revoked."))
 		}
+		// Drop observations from the old identity before preparing its replacement.
+		if registry, ok := router.snapshots.(FeederRegistry); ok {
+			registry.Remove(id)
+		}
 		feeder.PublicKey, feeder.LastPayloadHash, feeder.LastSequence = nil, nil, 0
 		feeder.Descriptor.Enabled = true
 		feeder.UpdatedAt = now

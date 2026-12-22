@@ -194,7 +194,7 @@ func (store *Store) RevokeFeeder(ctx context.Context, id domain.FeederID, now ti
 	return transaction.Commit()
 }
 
-func (store *Store) AcceptFeederSequence(ctx context.Context, id domain.FeederID, sequence uint64, payloadHash []byte, seenAt time.Time) (storage.SequenceAcceptance, error) {
+func (store *Store) AcceptFeederSequence(ctx context.Context, id domain.FeederID, sequence uint64, payloadHash, verifiedKey []byte, seenAt time.Time) (storage.SequenceAcceptance, error) {
 	if sequence == 0 || len(payloadHash) != 32 {
 		return storage.SequenceRejected, storage.ErrSequenceRejected
 	}
@@ -208,11 +208,15 @@ func (store *Store) AcceptFeederSequence(ctx context.Context, id domain.FeederID
 	var enabled int
 	var publicKey []byte
 	err = transaction.QueryRowContext(ctx, `SELECT last_sequence, last_payload_hash, enabled, public_key FROM feeders WHERE id=?`, id).Scan(&previous, &previousHash, &enabled, &publicKey)
-	if errors.Is(err, sql.ErrNoRows) || enabled != 1 || len(publicKey) != 32 {
+	if errors.Is(err, sql.ErrNoRows) {
 		return storage.SequenceRejected, storage.ErrSequenceRejected
 	}
 	if err != nil {
 		return storage.SequenceRejected, fmt.Errorf("read feeder sequence: %w", err)
+	}
+	// Enrollment can change while the ingress worker decodes the snapshot.
+	if enabled != 1 || len(publicKey) != 32 || !bytes.Equal(publicKey, verifiedKey) {
+		return storage.SequenceRejected, storage.ErrSequenceRejected
 	}
 	switch {
 	case sequence < previous:
