@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	disgocord "github.com/disgoorg/disgo/discord"
@@ -51,6 +52,7 @@ type messageDeletionRESTStub struct {
 	members  map[snowflake.ID]*disgocord.Member
 	channels []disgocord.GuildChannel
 	messages map[snowflake.ID]*disgocord.Message
+	getErr   error
 	getCalls atomic.Int64
 	deleted  *disgocord.Message
 }
@@ -77,6 +79,9 @@ func (stub *messageDeletionRESTStub) GetChannel(id snowflake.ID, _ ...rest.Reque
 }
 func (stub *messageDeletionRESTStub) GetMessage(channelID, _ snowflake.ID, _ ...rest.RequestOpt) (*disgocord.Message, error) {
 	stub.getCalls.Add(1)
+	if stub.getErr != nil {
+		return nil, stub.getErr
+	}
 	if message := stub.messages[channelID]; message != nil {
 		copyMessage := *message
 		return &copyMessage, nil
@@ -108,6 +113,78 @@ func TestDiscordMessageDeletionSearchesBoundedlyAndRevalidates(t *testing.T) {
 	}
 	if api.deleted == nil {
 		t.Fatal("message was not deleted")
+	}
+}
+
+// Let the fake REST workers finish before the caller selects on Done.
+// This reproduces a descheduled caller without relying on sleeps.
+type delayedSearchContext struct {
+	context.Context
+	waiting atomic.Bool
+}
+
+func (ctx *delayedSearchContext) Done() <-chan struct{} {
+	// The child's cancellation may also consult its parent from a worker.
+	if ctx.waiting.CompareAndSwap(false, true) {
+		synctest.Wait()
+		ctx.waiting.Store(false)
+	}
+	return ctx.Context.Done()
+}
+
+func TestMessageSearchCompletedBeforeCallerWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newMessageDeletionRESTStub(t, 6)
+		executor := discordMessageDeletion{rest: api, botUserID: 6}
+		ctx := &delayedSearchContext{Context: context.Background()}
+		id := api.messages[101].ID
+		for range 20 {
+			channel, message, err := executor.searchMessage(ctx, 1, id)
+			if err != nil || channel != 101 || message == nil || message.ID != id {
+				t.Fatalf("completed search returned channel %d, message %v, error %v", channel, message, err)
+			}
+		}
+		api.getErr = &rest.Error{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}
+		for range 20 {
+			if _, _, err := executor.searchMessage(ctx, 1, id); !errors.Is(err, ErrMessageRateLimited) {
+				t.Fatalf("completed search lost rate limit, got %v", err)
+			}
+		}
+		api.getErr = nil
+		clear(api.messages)
+		if _, _, err := executor.searchMessage(ctx, 1, id); !errors.Is(err, ErrMessageNotFound) {
+			t.Fatalf("exhausted search returned %v", err)
+		}
+	})
+}
+
+func TestMessageSearchPreservesCancellation(t *testing.T) {
+	api := newMessageDeletionRESTStub(t, 6)
+	executor := discordMessageDeletion{rest: api, botUserID: 6}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := executor.searchMessage(ctx, 1, api.messages[101].ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled search returned %v", err)
+	}
+	if api.getCalls.Load() != 0 {
+		t.Fatal("started a message request after cancellation")
+	}
+}
+
+func TestMessageSearchBoundsChannelRequests(t *testing.T) {
+	api := newMessageDeletionRESTStub(t, 6)
+	executor := discordMessageDeletion{rest: api, botUserID: 6}
+	api.channels = nil
+	for i := range messageSearchLimit + 1 {
+		api.channels = append(api.channels, testGuildChannel(t, snowflake.ID(1000+i)))
+	}
+	id := api.messages[101].ID
+	if _, _, err := executor.searchMessage(t.Context(), 1, id); !errors.Is(err, ErrMessageSearchTooLarge) || api.getCalls.Load() != 0 {
+		t.Fatalf("oversized search returned %v after %d calls", err, api.getCalls.Load())
+	}
+	api.channels[messageSearchLimit] = api.channels[0]
+	if _, _, err := executor.searchMessage(t.Context(), 1, id); !errors.Is(err, ErrMessageNotFound) || api.getCalls.Load() != messageSearchLimit {
+		t.Fatalf("deduplicated search returned %v after %d calls", err, api.getCalls.Load())
 	}
 }
 

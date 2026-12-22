@@ -224,73 +224,56 @@ func (executor discordMessageDeletion) searchMessage(ctx context.Context, guildI
 	if len(ids) > messageSearchLimit {
 		return 0, nil, ErrMessageSearchTooLarge
 	}
-	type foundMessage struct {
-		channel snowflake.ID
-		message *disgocord.Message
-	}
+	// Keep the first match or terminal error until all workers exit. Selecting
+	// between a buffered result and worker completion could lose a ready result.
 	searchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	jobs := make(chan snowflake.ID)
-	found := make(chan foundMessage, 1)
-	failure := make(chan error, 1)
+	jobs := make(chan snowflake.ID, len(ids))
+	for _, channel := range ids {
+		jobs <- channel
+	}
+	close(jobs)
+
 	var workers sync.WaitGroup
-	workers.Add(messageSearchWorkers)
-	for range messageSearchWorkers {
-		go func() {
-			defer workers.Done()
+	var resolved sync.Once
+	var foundChannel snowflake.ID
+	var found *disgocord.Message
+	searchErr := ErrMessageNotFound
+	for range min(messageSearchWorkers, len(ids)) {
+		workers.Go(func() {
 			for channel := range jobs {
-				message, getErr := executor.rest.GetMessage(channel, messageID, rest.WithCtx(searchCtx))
-				if getErr == nil {
-					select {
-					case found <- foundMessage{channel: channel, message: message}:
-						cancel()
-					default:
-					}
-					return
-				}
 				if searchCtx.Err() != nil {
 					return
 				}
-				if !isMessageMissingREST(getErr) && !isMessageAccessREST(getErr) {
-					select {
-					case failure <- getErr:
-						cancel()
-					default:
-					}
-					return
+				message, getErr := executor.rest.GetMessage(channel, messageID, rest.WithCtx(searchCtx))
+				if getErr != nil && (isMessageMissingREST(getErr) || isMessageAccessREST(getErr)) {
+					continue
 				}
-			}
-		}()
-	}
-	go func() {
-		defer close(jobs)
-		for _, channel := range ids {
-			select {
-			case jobs <- channel:
-			case <-searchCtx.Done():
+				resolved.Do(func() {
+					if getErr != nil {
+						searchErr = classifyMessageRESTError(getErr)
+					} else {
+						foundChannel, found, searchErr = channel, message, nil
+					}
+				})
+				cancel()
 				return
 			}
-		}
-	}()
+		})
+	}
 	done := make(chan struct{})
 	go func() {
 		workers.Wait()
 		close(done)
 	}()
 	select {
-	case result := <-found:
-		cancel()
-		<-done
-		return result.channel, result.message, nil
-	case searchErr := <-failure:
-		cancel()
-		<-done
-		return 0, nil, classifyMessageRESTError(searchErr)
 	case <-done:
-		return 0, nil, ErrMessageNotFound
+		if ctx.Err() == nil {
+			return foundChannel, found, searchErr
+		}
 	case <-ctx.Done():
-		return 0, nil, ctx.Err()
 	}
+	return 0, nil, ctx.Err()
 }
 
 func (executor discordMessageDeletion) requireManageMessages(ctx context.Context, guildID, channelID, moderatorID snowflake.ID) error {
