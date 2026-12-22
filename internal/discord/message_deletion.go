@@ -248,7 +248,7 @@ func messageLookupError(err error) string {
 	case errors.Is(err, ErrMessageNotFound):
 		return "That message could not be found. Choose its channel or paste the full Discord message link."
 	case errors.Is(err, ErrMessageAccess), errors.Is(err, ErrModerationPermission):
-		return "The admin or SkyFeed bot lacks Manage Messages access in the target channel."
+		return "Both the admin and SkyFeed need access to read and manage messages in the target channel or thread."
 	case errors.Is(err, ErrMessageSearchTooLarge):
 		return "The server has too many searchable channels for an ID-only lookup. Paste the message link or choose its channel."
 	case errors.Is(err, ErrMessageInvalidTarget):

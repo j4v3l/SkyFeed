@@ -23,8 +23,11 @@ Administrator permission provides the initial bootstrap.
 - Moderators use moderation commands with the matching native Discord
   permission and a valid role hierarchy.
 - Admins manage SkyFeed settings with Manage Server. Role-binding changes also
-  require Manage Roles. Message deletion additionally requires Manage Messages
-  in the target channel.
+  require Manage Roles. Message deletion additionally requires View Channel,
+  Read Message History and Manage Messages in the target channel. Voice
+  channels require Connect. For [private threads](https://docs.discord.com/developers/topics/threads#permissions),
+  the admin must be a thread member or have Manage Threads. SkyFeed also
+  needs access to the target thread.
 
 The bot itself should receive only the permissions it needs: View Channels,
 Send Messages, Embed Links, Read Message History, Manage Messages, Moderate
