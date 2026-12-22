@@ -452,6 +452,8 @@ func (router *Router) handleAircraftActionMenu(request ComponentRequest, respond
 		return responder.CreateMessage(errorMessage("That aircraft action is not available."))
 	}
 	switch request.Values[0] {
+	case "handoffs":
+		return router.handleHandoffs(session, responder)
 	case "track":
 		return router.handleAircraftTrackAction(responder, session)
 	case "watch":
@@ -863,9 +865,12 @@ func (router *Router) aircraftMessage(session Session, aircraft domain.Aircraft,
 	}
 	message := render.SafeMessage(embed, false).
 		AddActionRow(disgocord.NewPrimaryButton(detailLabel, detailsID), disgocord.NewSecondaryButton("Refresh", refreshID), disgocord.NewDangerButton("Close", closeID))
-	actions := make([]disgocord.StringSelectMenuOption, 0, 3)
+	actions := make([]disgocord.StringSelectMenuOption, 0, 4)
 	if router.tracks != nil {
 		actions = append(actions, disgocord.NewStringSelectMenuOption("Recent track", "track").WithDescription("Open the memory-only 15-minute radar plot"))
+	}
+	if _, ok := router.tracks.(coverageReader); ok {
+		actions = append(actions, disgocord.NewStringSelectMenuOption("Feeder handoffs", "handoffs").WithDescription("See recent community coverage changes, overlap and sampling gaps"))
 	}
 	if router.repository != nil {
 		actions = append(actions, disgocord.NewStringSelectMenuOption("Watch aircraft", "watch").WithDescription("Create a personal watch rule"))

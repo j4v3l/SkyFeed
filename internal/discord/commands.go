@@ -7,7 +7,7 @@ import (
 	"github.com/disgoorg/omit"
 )
 
-const CommandSchemaVersion = 18
+const CommandSchemaVersion = 19
 
 const LookupAircraftCommand = "Lookup aircraft"
 const DeleteMessageCommand = "Delete with SkyFeed"
@@ -244,6 +244,11 @@ func alertsOptions() []disgocord.ApplicationCommandOption {
 
 func reportOptions() []disgocord.ApplicationCommandOption {
 	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionSubCommand{Name: "compare", Description: "Compare the last two completed UTC hours, days or weeks privately", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionString{Name: "period", Description: "Completed periods to compare", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
+				{Name: "Hours", Value: "1h"}, {Name: "Days", Value: "24h"}, {Name: "Weeks (Monday to Sunday)", Value: "168h"},
+			}}, feederOption(),
+		}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "generate", Description: "Generate a bounded period report", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "period", Description: "Report period", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
 				{Name: "Last hour", Value: "1h"}, {Name: "Last day", Value: "24h"}, {Name: "Last 7 days", Value: "168h"},

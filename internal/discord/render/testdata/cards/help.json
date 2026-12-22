@@ -19,7 +19,7 @@
     },
     {
       "name": "📊 Reports \u0026 health",
-      "value": "`/status` `/feeder` `/reports` `/privacy`",
+      "value": "`/status` `/feeder` `/reports` `/reports compare` `/privacy`",
       "inline": false
     },
     {
