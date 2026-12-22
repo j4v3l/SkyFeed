@@ -13,6 +13,7 @@ import (
 )
 
 const maxTokenBytes = 4096
+const defaultHealthAddr = "127.0.0.1:9090"
 
 type Discord struct {
 	TokenFile       string
@@ -142,7 +143,7 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 		DashboardInterval:     15 * time.Second,
 		FlightLeadersInterval: 5 * time.Minute,
 		AdminDigestInterval:   6 * time.Hour,
-		HealthAddr:            "0.0.0.0:9090",
+		HealthAddr:            defaultHealthAddr,
 		LogLevel:              "info",
 		LogFormat:             "json",
 		Timezone:              time.UTC,
@@ -326,7 +327,7 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 }
 
 func HealthAddress(lookup LookupEnv) (string, error) {
-	addr := env(lookup, "SKYFEED_HEALTH_ADDR", "0.0.0.0:9090")
+	addr := env(lookup, "SKYFEED_HEALTH_ADDR", defaultHealthAddr)
 	if err := validateAddress("SKYFEED_HEALTH_ADDR", addr); err != nil {
 		return "", err
 	}

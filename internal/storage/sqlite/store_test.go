@@ -1,8 +1,11 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -361,8 +364,27 @@ func TestBackupCanBeOpenedAndRestored(t *testing.T) {
 	if err := store.Backup(ctx, backup); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Backup(ctx, backup); err == nil {
+		t.Fatal("overwrote an existing backup")
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range []string{backup, filepath.Join(directory, "live.db")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			t.Errorf("%s mode = %o, want owner access only", path, info.Mode().Perm())
+		}
+	}
+	empty := filepath.Join(directory, "empty.db")
+	if err := os.WriteFile(empty+"-wal", []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(ctx, backup, empty); err == nil {
+		t.Fatal("restored over orphaned WAL")
 	}
 	preserved, err := Restore(ctx, backup, filepath.Join(directory, "live.db"))
 	if err != nil || preserved == "" {
@@ -428,5 +450,57 @@ func BenchmarkSQLiteBatch(b *testing.B) {
 		if err := store.AddReportRollup(context.Background(), storage.ReportRollup{GuildID: 1, BucketStart: time.Unix(1_700_000_000, 0), AircraftObservations: 1, Messages: 10}); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestRestoreRejectsInvalidBackupsBeforeReplacingDatabase(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	live := filepath.Join(dir, "live.db")
+	store, err := Open(ctx, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureGuild(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"unrelated", "empty", "truncated"} {
+		t.Run(name, func(t *testing.T) {
+			backup := filepath.Join(dir, name+".db")
+			if name == "unrelated" {
+				other, err := sql.Open("sqlite", backup)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.Exec("CREATE TABLE unrelated (value TEXT)"); err != nil {
+					t.Fatal(err)
+				}
+				if err := other.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var content []byte
+				if name == "truncated" {
+					content = before[:128]
+				}
+				if err := os.WriteFile(backup, content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Restore(ctx, backup, live); err == nil {
+				t.Fatal("invalid backup accepted")
+			}
+			after, err := os.ReadFile(live)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("live database changed, err=%v", err)
+			}
+		})
 	}
 }

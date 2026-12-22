@@ -36,6 +36,11 @@ Disable adsb.lol immediately with `SKYFEED_ADSBLOL_ENABLED=false`.
 
 ## Health and metrics
 
+Native installations default to `127.0.0.1:9090`. Set `SKYFEED_HEALTH_ADDR`
+explicitly if a private monitoring network requires another address. The Compose
+bridge listens on all interfaces inside the container and publishes only to host
+loopback. Existing explicit environment settings take precedence.
+
 Health JSON is returned by `/livez`, `/readyz`, and `/healthz`. Besides aggregate
 status, readiness, uptime, and component messages, each response embeds the same
 `privacy` object used by `/privacy` (providers, public airport code, radius,
@@ -88,9 +93,14 @@ operational fault.
 Migration 010 intentionally purges the derived route catalog and sightings,
 then requires `adsb-lol` source metadata. Traffic rankings rebuild from new
 adsb.lol observations; ADSBDB routes never enter SQLite. Use the binary's
-`backup` command while running. Stop the application before `restore`; the old
-database and any WAL/SHM sidecars are preserved under the same timestamped
-rollback prefix.
+`backup` command while running. Choose a new filename on a filesystem that
+supports hard links. SkyFeed creates new databases and backups with owner-only
+access. Check existing file permissions separately.
+
+Stop the application before `restore`. Use a standalone SkyFeed backup. The
+restore command checks the staged copy before moving the current database and
+its WAL/SHM files to a shared timestamped rollback prefix. If only orphaned
+sidecars remain, preserve them for recovery before retrying.
 
 ## Upgrade and rollback
 
