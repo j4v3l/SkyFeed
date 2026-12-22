@@ -29,7 +29,7 @@
     },
     {
       "name": "⚙️ Preferences",
-      "value": "Use `/preferences units` to choose imperial, aviation, or metric values for your own views.",
+      "value": "Open `/dashboard show` for a private aircraft list. Use `/dashboard save` to remember filters and `/preferences units` to set display units.",
       "inline": false
     },
     {

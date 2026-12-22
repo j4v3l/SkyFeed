@@ -1104,7 +1104,7 @@ func deferCommand(request CommandRequest) bool {
 	switch request.Name {
 	case "feeders":
 		return request.Subcommand == "reliability"
-	case "preferences", "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
+	case "dashboard", "preferences", "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
 		return true
 	default:
 		return false
@@ -1113,7 +1113,7 @@ func deferCommand(request CommandRequest) bool {
 
 func deferredEphemeral(request CommandRequest) bool {
 	switch request.Name {
-	case "privacy", "preferences", "watch", "alerts", "settings", "moderation", "audit", "feeders":
+	case "privacy", "dashboard", "preferences", "watch", "alerts", "settings", "moderation", "audit", "feeders":
 		return true
 	case "reports":
 		return request.Subcommand != "generate"
@@ -1163,39 +1163,29 @@ func commandRequest(interaction disgocord.ApplicationCommandInteraction, data di
 	if data.SubCommandGroupName != nil {
 		request.Group = *data.SubCommandGroupName
 	}
-	for _, key := range []string{"query", "sort", "kind", "value", "rule", "category", "period", "cadence", "purpose", "tier", "reason", "duration", "user-id", "flight", "code", "metric", "squawk", "feeder", "name", "area", "airport", "station"} {
-		if value, ok := data.OptString(key); ok {
-			request.Strings[key] = value
+	// disgo has already flattened the selected subcommand. Decode by type
+	// so new options cannot silently disappear from the gateway request.
+	for key, option := range data.Options {
+		switch option.Type {
+		case disgocord.ApplicationCommandOptionTypeString:
+			request.Strings[key] = option.String()
+		case disgocord.ApplicationCommandOptionTypeInt:
+			request.Ints[key] = option.Int()
+		case disgocord.ApplicationCommandOptionTypeFloat:
+			request.Floats[key] = option.Float()
+		case disgocord.ApplicationCommandOptionTypeBool:
+			request.Bools[key] = option.Bool()
+		case disgocord.ApplicationCommandOptionTypeChannel:
+			request.IDs[key] = uint64(option.Snowflake())
+		case disgocord.ApplicationCommandOptionTypeUser:
+			if value, ok := data.OptUser(key); ok {
+				request.IDs[key] = uint64(value.ID)
+			}
+		case disgocord.ApplicationCommandOptionTypeRole:
+			if value, ok := data.OptRole(key); ok {
+				request.IDs[key] = uint64(value.ID)
+			}
 		}
-	}
-	for _, key := range []string{"altitude-min", "altitude-max", "limit", "cooldown-minutes", "delete-message-days", "case-id"} {
-		if value, ok := data.OptInt(key); ok {
-			request.Ints[key] = value
-		}
-	}
-	for _, key := range []string{"radius-nm", "latitude", "longitude"} {
-		if value, ok := data.OptFloat(key); ok {
-			request.Floats[key] = value
-		}
-	}
-	for _, key := range []string{"server", "enabled"} {
-		if value, ok := data.OptBool(key); ok {
-			request.Bools[key] = value
-		}
-	}
-	for _, key := range []string{"destination", "channel"} {
-		if value, ok := data.OptSnowflake(key); ok {
-			request.IDs[key] = uint64(value)
-		}
-	}
-	if value, ok := data.OptUser("user"); ok {
-		request.IDs["user"] = uint64(value.ID)
-	}
-	if value, ok := data.OptUser("owner"); ok {
-		request.IDs["owner"] = uint64(value.ID)
-	}
-	if value, ok := data.OptRole("role"); ok {
-		request.IDs["role"] = uint64(value.ID)
 	}
 	return request
 }

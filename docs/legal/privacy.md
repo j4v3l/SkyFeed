@@ -53,11 +53,19 @@ protect the service, diagnose failures, and comply with applicable obligations.
 
 ## Storage and retention
 
-The local deployment stores configuration, user unit preferences, role and
+The local deployment stores configuration, user preferences, role and
 channel bindings, watch rules, alert state, report rollups, message bindings,
 moderation cases, and (when adsb.lol is enabled) derived route catalog/sighting
 analytics in the server operator's SQLite database. Raw one-second aircraft
 snapshots and 15-minute track points are not stored.
+
+On `dev`, saving a personal dashboard stores your server and user IDs, selected
+feeder, sort order, page size and optional distance, altitude and squawk filters.
+It does not save the aircraft you viewed. Quiet hours store the daily start and
+end times and your chosen time zone. These preferences remain until replaced
+or removed. Use `/dashboard reset` or `/preferences quiet-hours clear:true`
+to remove the corresponding preference. Existing backups follow the server
+operator's retention schedule.
 
 Moderation cases are retained for 365 days so authorized server staff can
 review actions and resolve disputes. They are then removed in bounded purge
