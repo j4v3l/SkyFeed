@@ -14,7 +14,7 @@
     },
     {
       "name": "🔔 Alerts",
-      "value": "Use `/watch` for personal rules. Operators can configure server delivery with `/alerts`.",
+      "value": "Try `/watch preview` before saving a rule. Pause personal matches with `/preferences quiet-hours`. Operators configure delivery with `/alerts`.",
       "inline": false
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "name": "🔧 Administration",
-      "value": "Use `/settings`, `/feeders`, and `/audit` for server configuration and diagnostics. Role changes also require Manage Roles.",
+      "value": "Use `/settings`, `/feeders reliability`, and `/audit` for configuration and diagnostics. Role changes also require Manage Roles.",
       "inline": false
     }
   ]

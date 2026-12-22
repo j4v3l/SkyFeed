@@ -25,6 +25,7 @@ const (
 )
 
 type WatchRule struct {
+	QuietHours           QuietHours
 	ID                   int64
 	GuildID              uint64
 	FeederScope          FeederID

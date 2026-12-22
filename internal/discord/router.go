@@ -213,7 +213,7 @@ func (router *Router) HandleCommand(request CommandRequest, responder Interactio
 		request.Strings = make(map[string]string)
 	}
 	snapshot, selectedFeeder, selectionErr := router.snapshotFor(request.GuildID, request.Strings["feeder"])
-	if selectionErr != nil && commandUsesSnapshot(request.Name) {
+	if selectionErr != nil && (commandUsesSnapshot(request.Name) || (request.Name == "watch" && request.Subcommand == "preview")) {
 		return responder.CreateMessage(errorMessage(selectionErr.Error()))
 	}
 	request.Strings["feeder"] = string(selectedFeeder)
@@ -250,6 +250,9 @@ func (router *Router) HandleCommand(request CommandRequest, responder Interactio
 	case "delete-message-context":
 		return router.handleDeleteMessageContext(request, responder)
 	case "watch":
+		if request.Subcommand == "preview" {
+			return router.previewWatch(request, responder, snapshot)
+		}
 		return router.handleWatch(request, responder)
 	case "alerts":
 		return router.handleAlerts(request, responder)
@@ -336,6 +339,9 @@ func (router *Router) handlePreferences(request CommandRequest, responder Intera
 	if router.repository == nil {
 		return responder.CreateMessage(errorMessage("Personal preferences are temporarily unavailable."))
 	}
+	if request.Subcommand == "quiet-hours" {
+		return router.handleQuietHours(request, responder)
+	}
 	units, ok := domain.ParseUnitSystem(request.Strings["system"])
 	if request.Subcommand != "units" || !ok {
 		return responder.CreateMessage(errorMessage("Choose imperial, aviation, or metric units."))
@@ -373,6 +379,9 @@ func (router *Router) HandleComponent(request ComponentRequest, responder Intera
 	session, err := router.sessions.Get(sessionID, request.UserID, request.GuildID, request.ChannelID)
 	if err != nil {
 		return responder.CreateMessage(errorMessage("This control has expired or is not assigned to you."))
+	}
+	if session.View == viewWatchPreview {
+		return router.confirmWatch(session, action, responder)
 	}
 	if session.View == "moderation" {
 		return router.handleModerationComponent(request, responder, session, action)
@@ -552,11 +561,11 @@ func (router *Router) HandleAutocomplete(request AutocompleteRequest, responder 
 			return responder.Autocomplete(nil)
 		}
 	}
-	if request.Name == "watch" {
-		return router.autocompleteRules(request, responder)
-	}
 	if request.Option == "feeder" {
 		return router.autocompleteFeeders(responder, request.Query)
+	}
+	if request.Name == "watch" {
+		return router.autocompleteRules(request, responder)
 	}
 	snapshot := router.snapshots.Current()
 	query := strings.ToUpper(strings.TrimSpace(request.Query))

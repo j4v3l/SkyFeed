@@ -24,24 +24,15 @@ func (router *Router) handleWatch(request CommandRequest, responder InteractionR
 	}
 	switch request.Subcommand {
 	case "add":
-		kind := domain.RuleType(request.Strings["kind"])
-		if !validRuleType(kind) {
-			return responder.CreateMessage(errorMessage("That watch rule type is not supported."))
+		draft, err := watchDraft(request)
+		if err != nil {
+			return responder.CreateMessage(errorMessage(err.Error()))
 		}
 		serverScope := request.Bools["server"]
 		if serverScope && (!(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator")) {
 			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required for server watch rules."))
 		}
-		value := strings.ToUpper(strings.TrimSpace(request.Strings["value"]))
-		if value == "" || len(value) > 64 {
-			return responder.CreateMessage(errorMessage("Watch values must contain 1–64 characters."))
-		}
-		bestEffort := kind == domain.RuleOperator || kind == domain.RuleOwner || kind == domain.RuleAircraftType
-		minimum := 2
-		if bestEffort {
-			minimum = 1
-		}
-		rule, err := router.repository.CreateWatchRule(ctx, domain.WatchRule{GuildID: request.GuildID, UserID: request.UserID, ServerScope: serverScope, FeederScope: requestFeederID(request), Type: kind, Value: value, Enabled: true, Cooldown: 15 * time.Minute, MinimumObservations: minimum, BestEffortEnrichment: bestEffort})
+		rule, err := router.repository.CreateWatchRule(ctx, draft)
 		if err != nil {
 			return responder.CreateMessage(errorMessage("The watch rule could not be saved."))
 		}

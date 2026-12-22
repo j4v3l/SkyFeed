@@ -1016,7 +1016,7 @@ func (service *GatewayService) componentEvent(event *events.ComponentInteraction
 	}
 	responder := eventResponder{create: event.CreateMessage, update: event.UpdateMessage, modal: event.Modal, beforeResponse: beforeResponse}
 	_, action, parseErr := ParseCustomID(request.CustomID)
-	if parseErr == nil && (action == "moderate-confirm" || action == "delete-confirm") {
+	if parseErr == nil && (action == "moderate-confirm" || action == "delete-confirm" || action == "watch-confirm") {
 		beforeResponse()
 		if err := event.DeferUpdateMessage(); err != nil {
 			service.logInteractionError("component_defer", request.CustomID, err)
@@ -1104,7 +1104,7 @@ func deferCommand(request CommandRequest) bool {
 	switch request.Name {
 	case "feeders":
 		return request.Subcommand == "reliability"
-	case "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
+	case "preferences", "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
 		return true
 	default:
 		return false
@@ -1113,7 +1113,7 @@ func deferCommand(request CommandRequest) bool {
 
 func deferredEphemeral(request CommandRequest) bool {
 	switch request.Name {
-	case "privacy", "watch", "alerts", "settings", "moderation", "audit", "feeders":
+	case "privacy", "preferences", "watch", "alerts", "settings", "moderation", "audit", "feeders":
 		return true
 	case "reports":
 		return request.Subcommand != "generate"
