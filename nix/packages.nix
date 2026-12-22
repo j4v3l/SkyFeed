@@ -9,7 +9,7 @@ buildGoModule {
   version = "0-unstable-${versionInfo}";
   src = self;
 
-  vendorHash = "sha256-1idIygpUUHW61haX7RGUtTeu7f5PRVZWvzC4DALoSM0=";
+  vendorHash = "sha256-wyMfoDKHQYj++vYWwH9Y71FH3lgs7uFWzZm2hHsWSIc=";
 
   doCheck = true;
 
