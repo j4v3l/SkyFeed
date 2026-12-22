@@ -162,9 +162,9 @@ action:
 ```
 
 Set `SKYFEED_DISCORD_ADMIN_ROLE_ID`, `SKYFEED_DISCORD_OPERATOR_ROLE_ID`, and
-`SKYFEED_DISCORD_MODERATOR_ROLE_ID` in `.env` to auto-bind these on startup, or
-run `python3 scripts/setup-discord-governance.py` to apply channel permissions
-and post server rules. Grant `@SkyFeed Admin` **Manage Roles** and **Manage
+`SKYFEED_DISCORD_MODERATOR_ROLE_ID` in `.env` to auto-bind these on startup.
+Configure channel permissions in Discord using the
+[role and channel guide](docs/operations.md#channel-access-by-role). Grant `@SkyFeed Admin` **Manage Roles** and **Manage
 Messages** so admins can assign Operator and Moderator roles and approve
 message deletion. Grant the SkyFeed bot role **Manage Messages** so it can
 perform approved deletions. Neither role needs Administrator.
