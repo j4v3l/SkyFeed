@@ -94,6 +94,9 @@ func (store *Store) verifyRestored(ctx context.Context) error {
 	if _, err := store.AllWatchRules(ctx, guild, 1); err != nil {
 		return err
 	}
+	if _, _, err := store.PersonalDashboard(ctx, guild, 0); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if _, err = store.ReportSummaryForScope(ctx, guild, domain.FeederAll, now.Add(-time.Hour), now); err != nil {
 		return err

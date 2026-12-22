@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS

@@ -212,6 +212,9 @@ func (router *Router) HandleCommand(request CommandRequest, responder Interactio
 	if request.Strings == nil {
 		request.Strings = make(map[string]string)
 	}
+	if request.Name == viewDashboard {
+		return router.handleDashboard(request, responder)
+	}
 	snapshot, selectedFeeder, selectionErr := router.snapshotFor(request.GuildID, request.Strings["feeder"])
 	if selectionErr != nil && (commandUsesSnapshot(request.Name) || (request.Name == "watch" && request.Subcommand == "preview")) {
 		return responder.CreateMessage(errorMessage(selectionErr.Error()))
@@ -379,6 +382,13 @@ func (router *Router) HandleComponent(request ComponentRequest, responder Intera
 	session, err := router.sessions.Get(sessionID, request.UserID, request.GuildID, request.ChannelID)
 	if err != nil {
 		return responder.CreateMessage(errorMessage("This control has expired or is not assigned to you."))
+	}
+	if session.View == viewDashboard {
+		switch action {
+		case "previous", "next", "refresh", "sort", "close":
+		default:
+			return responder.CreateMessage(errorMessage("That control is unavailable for your dashboard."))
+		}
 	}
 	if session.View == viewWatchPreview {
 		return router.confirmWatch(session, action, responder)
@@ -710,32 +720,11 @@ func (router *Router) autocompleteAirports(request AutocompleteRequest, responde
 }
 
 func (router *Router) handleNearby(request CommandRequest, responder InteractionResponder, snapshot *domain.Snapshot) error {
-	session, err := router.sessions.Create(request.UserID, request.GuildID, request.ChannelID, "nearby", normalizedSort(request.Strings["sort"]), "", normalizedSquawk(request.Strings["squawk"]))
+	d, err := aircraftFilters(request)
 	if err != nil {
-		return responder.CreateMessage(errorMessage("Too many active views. Close an older SkyFeed view and try again."))
+		return responder.CreateMessage(errorMessage(err.Error()))
 	}
-	session.PageSize = boundedInt(request.Ints["limit"], 1, 25, render.DefaultPageSize)
-	session.Units = router.effectiveUnits(request.GuildID, request.UserID)
-	session.FeederID = requestFeederID(request)
-	session.RadiusNM = request.Floats["radius-nm"]
-	if minFeet, ok := request.Ints["altitude-min"]; ok {
-		session.MinFeet, session.HasMin = minFeet, true
-	}
-	if maxFeet, ok := request.Ints["altitude-max"]; ok {
-		session.MaxFeet, session.HasMax = maxFeet, true
-	}
-	if session.HasMin && session.HasMax && session.MinFeet > session.MaxFeet {
-		router.sessions.Delete(session.ID)
-		return responder.CreateMessage(errorMessage("Minimum altitude cannot be greater than maximum altitude."))
-	}
-	if err := router.sessions.Update(session); err != nil {
-		return err
-	}
-	message, err := router.nearbyMessage(session, snapshot)
-	if err != nil {
-		return err
-	}
-	return responder.CreateMessage(message)
+	return router.openAircraftList(request, responder, "nearby", d, snapshot)
 }
 
 func (router *Router) handleAircraft(request CommandRequest, responder InteractionResponder, snapshot *domain.Snapshot) error {
@@ -897,7 +886,7 @@ func (router *Router) aircraftMessage(session Session, aircraft domain.Aircraft,
 func (router *Router) updateSession(session Session, responder InteractionResponder) error {
 	snapshot := router.snapshotForSession(session)
 	switch session.View {
-	case "nearby":
+	case "nearby", viewDashboard:
 		message, err := router.nearbyMessage(session, snapshot)
 		if err != nil {
 			return err
@@ -978,6 +967,15 @@ func (router *Router) aircraftEmbedWithUnits(aircraft domain.Aircraft, snapshot 
 }
 
 func (router *Router) nearbyMessage(session Session, snapshot *domain.Snapshot) (disgocord.MessageCreate, error) {
+	private := session.View == viewDashboard
+	var scope string
+	if private {
+		var enabled bool
+		scope, enabled = router.dashboardScope(session.FeederID)
+		if !enabled || snapshot == nil || snapshot.FetchedAt.IsZero() || (snapshot.Health.Aircraft.Status != domain.HealthHealthy && snapshot.Health.Aircraft.Status != domain.HealthDegraded) {
+			snapshot = nil
+		}
+	}
 	aircraft := filteredAircraft(snapshot, session)
 	sortAircraft(aircraft, session.Sort)
 	maxPage := max(0, (len(aircraft)-1)/session.PageSize)
@@ -993,7 +991,11 @@ func (router *Router) nearbyMessage(session Session, snapshot *domain.Snapshot) 
 	refreshID, _ := CustomID(session.ID, "refresh")
 	closeID, _ := CustomID(session.ID, "close")
 	sortID, _ := CustomID(session.ID, "sort")
-	message := render.SafeMessage(render.NearbyWithUnits(aircraft, session.Page, session.PageSize, router.now(), session.Units), false)
+	embed := render.NearbyWithUnits(aircraft, session.Page, session.PageSize, router.now(), session.Units)
+	if private {
+		embed = dashboardEmbed(embed, session, scope, snapshot != nil)
+	}
+	message := render.SafeMessage(embed, private)
 	message = message.AddActionRow(
 		disgocord.NewSecondaryButton("Previous", previousID).WithDisabled(session.Page == 0),
 		disgocord.NewPrimaryButton("Refresh", refreshID),
@@ -1006,6 +1008,7 @@ func (router *Router) nearbyMessage(session Session, snapshot *domain.Snapshot) 
 		disgocord.NewStringSelectMenuOption("Callsign", "callsign").WithDefault(session.Sort == "callsign"),
 		disgocord.NewStringSelectMenuOption("Ground speed", "speed").WithDefault(session.Sort == "speed"),
 		disgocord.NewStringSelectMenuOption("Messages", "messages").WithDefault(session.Sort == "messages"),
+		disgocord.NewStringSelectMenuOption("Signal", "signal").WithDefault(session.Sort == "signal"),
 	)
 	message = message.AddActionRow(menu)
 	return message, nil
@@ -1111,13 +1114,6 @@ func errorMessage(description string) disgocord.MessageCreate {
 func infoMessage(title, description string) disgocord.MessageCreate {
 	embed := render.Info(title, description, time.Now().UTC())
 	return render.SafeMessage(embed, true)
-}
-
-func normalizedSort(value string) string {
-	if validSort(value) {
-		return value
-	}
-	return "distance"
 }
 
 func validSort(value string) bool {

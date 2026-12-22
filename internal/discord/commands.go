@@ -7,7 +7,7 @@ import (
 	"github.com/disgoorg/omit"
 )
 
-const CommandSchemaVersion = 19
+const CommandSchemaVersion = 20
 
 const LookupAircraftCommand = "Lookup aircraft"
 const DeleteMessageCommand = "Delete with SkyFeed"
@@ -20,7 +20,7 @@ var ownedCommandNames = map[string]struct{}{
 	"status": {}, "nearby": {}, "aircraft": {}, "route": {}, "airport": {}, "squawk": {}, "emergency": {}, "traffic": {}, "top": {}, "privacy": {},
 	"watch": {}, "alerts": {}, "reports": {}, "audit": {}, "feeder": {}, "settings": {}, "preferences": {}, "help": {},
 	"moderation": {}, "airline": {}, LookupAircraftCommand: {}, DeleteMessageCommand: {},
-	"feeders": {},
+	"feeders": {}, "dashboard": {},
 }
 
 // Discord command-picker visibility uses native permission bits only (not custom
@@ -35,7 +35,6 @@ var ownedCommandNames = map[string]struct{}{
 // DM use is still Admin-only at runtime.
 func DesiredCommands() []disgocord.ApplicationCommandCreate {
 	minRadius, maxRadius := 1.0, 250.0
-	minAltitude, maxAltitude := -2_000, 100_000
 	minLimit, maxLimit := 1, 25
 	operator := disgocord.Permissions(disgocord.PermissionManageGuild)
 	moderator := disgocord.Permissions(disgocord.PermissionModerateMembers)
@@ -43,17 +42,14 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 		disgocord.SlashCommandCreate{Name: "status", Description: "Show receiver, source, and SkyFeed health", Options: []disgocord.ApplicationCommandOption{feederOption()}},
 		disgocord.SlashCommandCreate{
 			Name: "nearby", Description: "Browse aircraft currently visible to this receiver",
+			Options: aircraftFilterOptions(),
+		},
+		disgocord.SlashCommandCreate{
+			Name: "dashboard", Description: "Manage your private aircraft view",
 			Options: []disgocord.ApplicationCommandOption{
-				disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Maximum receiver distance in nautical miles", MinValue: &minRadius, MaxValue: &maxRadius},
-				disgocord.ApplicationCommandOptionInt{Name: "altitude-min", Description: "Minimum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
-				disgocord.ApplicationCommandOptionInt{Name: "altitude-max", Description: "Maximum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
-				disgocord.ApplicationCommandOptionInt{Name: "limit", Description: "Number of aircraft per page", MinValue: &minLimit, MaxValue: &maxLimit},
-				disgocord.ApplicationCommandOptionString{Name: "sort", Description: "Aircraft ordering", Choices: []disgocord.ApplicationCommandOptionChoiceString{
-					{Name: "Distance", Value: "distance"}, {Name: "Altitude", Value: "altitude"}, {Name: "Callsign", Value: "callsign"},
-					{Name: "Ground speed", Value: "speed"}, {Name: "Messages", Value: "messages"},
-				}},
-				disgocord.ApplicationCommandOptionString{Name: "squawk", Description: "Filter by transponder code", MinLength: intPtr(4), MaxLength: intPtr(4)},
-				feederOption(),
+				disgocord.ApplicationCommandOptionSubCommand{Name: "show", Description: "Open your private aircraft dashboard"},
+				disgocord.ApplicationCommandOptionSubCommand{Name: "save", Description: "Replace your saved view. Omitted filters reset to defaults", Options: aircraftFilterOptions()},
+				disgocord.ApplicationCommandOptionSubCommand{Name: "reset", Description: "Clear your dashboard preferences without changing units or watches"},
 			},
 		},
 		disgocord.SlashCommandCreate{
@@ -204,6 +200,24 @@ func validateDesiredCommands(commands []disgocord.ApplicationCommandCreate) erro
 		seen[name] = struct{}{}
 	}
 	return nil
+}
+
+func aircraftFilterOptions() []disgocord.ApplicationCommandOption {
+	minRadius, maxRadius := 1.0, 250.0
+	minAltitude, maxAltitude := -2000, 100000
+	minLimit, maxLimit := 1, 25
+	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Maximum receiver distance in nautical miles", MinValue: &minRadius, MaxValue: &maxRadius},
+		disgocord.ApplicationCommandOptionInt{Name: "altitude-min", Description: "Minimum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
+		disgocord.ApplicationCommandOptionInt{Name: "altitude-max", Description: "Maximum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
+		disgocord.ApplicationCommandOptionInt{Name: "limit", Description: "Number of aircraft per page", MinValue: &minLimit, MaxValue: &maxLimit},
+		disgocord.ApplicationCommandOptionString{Name: "sort", Description: "Aircraft ordering", Choices: []disgocord.ApplicationCommandOptionChoiceString{
+			{Name: "Distance", Value: "distance"}, {Name: "Altitude", Value: "altitude"}, {Name: "Callsign", Value: "callsign"},
+			{Name: "Ground speed", Value: "speed"}, {Name: "Messages", Value: "messages"}, {Name: "Signal", Value: "signal"},
+		}},
+		disgocord.ApplicationCommandOptionString{Name: "squawk", Description: "Filter by transponder code", MinLength: intPtr(4), MaxLength: intPtr(4)},
+		feederOption(),
+	}
 }
 
 func watchOptions() []disgocord.ApplicationCommandOption {

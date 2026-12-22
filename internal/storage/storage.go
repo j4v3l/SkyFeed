@@ -52,6 +52,15 @@ type GuildSettings struct {
 	UpdatedAt       time.Time
 }
 
+// Dashboard persists filter choices only. A nil bound differs from zero feet.
+type Dashboard struct {
+	FeederID         domain.FeederID
+	Sort, Squawk     string
+	PageSize         int
+	RadiusNM         float64
+	MinFeet, MaxFeet *int
+}
+
 type UserPreference struct {
 	GuildID   uint64
 	UserID    uint64
@@ -205,6 +214,8 @@ type Repository interface {
 	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, []byte, time.Time) (SequenceAcceptance, error)
 	UpsertUserPreference(context.Context, UserPreference) error
 	UserPreference(context.Context, uint64, uint64) (UserPreference, error)
+	PersonalDashboard(context.Context, uint64, uint64) (Dashboard, bool, error)
+	SetPersonalDashboard(context.Context, uint64, uint64, *Dashboard) error
 	SetQuietHours(context.Context, uint64, uint64, domain.QuietHours) error
 	QuietHours(context.Context, uint64, uint64) (domain.QuietHours, error)
 	UpsertChannelBinding(context.Context, ChannelBinding) error
