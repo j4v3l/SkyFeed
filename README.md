@@ -49,12 +49,19 @@ attachments are enabled. Do **not** grant Administrator or Manage Roles, and do
 **not** enable Message Content. Place the SkyFeed bot role above every member
 role it may moderate.
 
-```sh
-cp .env.example .env
+For a new Linux Compose installation on `dev`, install the `acl` package if
+needed. In Bash, save the token without putting it in shell history.
+
+```bash
+umask 077
+cp -n .env.example .env
 mkdir -p secrets
 chmod 700 secrets
-printf '%s' 'TOKEN_FROM_DISCORD_DEVELOPER_PORTAL' > secrets/discord_token
-chmod 600 secrets/discord_token
+if [[ ! -e secrets/discord_token && ! -L secrets/discord_token ]]; then
+  IFS= read -rs -p 'Discord bot token: ' token && printf '%s' "$token" > secrets/discord_token
+  unset token
+  printf '\n'
+fi
 ```
 
 Edit `.env` locally. Use a stable receiver IP or ordinary LAN DNS hostname and
@@ -68,9 +75,15 @@ JSON, and metrics expose only the airport code (`KPBI`), never the configured
 center coordinates. Change `SKYFEED_PUBLIC_CENTER_*` only when you deliberately
 choose a different published airport reference—not a private receiver site.
 
+The Linux helper below replaces the new token file's access ACL. It grants
+the mapped container user read access, including with rootless Docker.
+Use [the permissions guide](docs/operations.md#linux-compose-permissions)
+for managed credentials or existing installations.
+
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml config
+docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml config --quiet
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml build
+sh deploy/compose-access.sh discord
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml run --rm --no-deps skyfeed config check
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml run --rm --no-deps skyfeed source check
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
@@ -287,12 +300,16 @@ proxy or mesh endpoint in front of loopback port 9091:
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml -f deploy/compose.ingress.yaml up -d
 ```
 
-On the contributor's LAN, create `secrets/skyfeed-agent`, place the one-time
-code in `secrets/skyfeed-agent/enrollment_code` with mode `0600`, set
-`SKYFEED_AGENT_SERVER_URL` and the local `SKYFEED_ADSB_BASE_URL`, then run:
+On the contributor's LAN, use a trusted local build of the same image.
+Create `secrets` and `secrets/skyfeed-agent` with mode `0700` and save the
+one-time code in `secrets/skyfeed-agent/enrollment_code` with mode `0600`.
+Set `SKYFEED_AGENT_SERVER_URL` and the local `SKYFEED_ADSB_BASE_URL` in
+`.env`. For a new Linux Compose setup with `skyfeed:local`, run the access
+helper before starting the agent.
 
 ```sh
-docker compose -f deploy/compose.agent.yaml up -d
+sh deploy/compose-access.sh agent
+docker compose --env-file .env -f deploy/compose.agent.yaml up -d
 ```
 
 After the agent reports a successful enrollment, delete only
@@ -464,17 +481,21 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.ya
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
 ```
 
-Run the public preview with its semantic-version tag, or pin the digest recorded
-in the GitHub Release for the strongest reproducibility:
+For an existing compatible v0.1.3 data volume, use the preview tag or pin
+the [release digest](https://github.com/j4v3l/SkyFeed/releases/tag/v0.1.3).
+For a fresh volume see [Linux Compose permissions](docs/operations.md#linux-compose-permissions)
+first. Never run an older binary against a newer schema without a tested
+rollback plan.
 
 ```sh
-SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.1.1 docker compose --env-file .env -f deploy/compose.yaml up -d
+SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.1.3 docker compose --env-file .env -f deploy/compose.yaml up -d
 SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed@sha256:RELEASE_DIGEST docker compose --env-file .env -f deploy/compose.yaml up -d
 ```
 
-To rotate the Discord token, stop SkyFeed, replace
-`secrets/discord_token` without changing its `0600` permissions, revoke the old
-token in the Developer Portal, and start the service. Never paste a token into
+To rotate the Discord token, stop SkyFeed, reset the token in the Developer
+Portal and replace `secrets/discord_token` privately. For file mounts, apply
+the access helper to the new file and recreate the container. Run `config check`
+and confirm service readiness. Never paste a token into
 an issue, commit, image build argument, or support log.
 
 Disable all ADSBDB traffic immediately by setting

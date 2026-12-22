@@ -9,6 +9,8 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 
+RUN install -d -m 0700 /out/state/skyfeed /out/state/skyfeed-agent
+
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -27,6 +29,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
+# New named volumes inherit these private, non-root-owned directories.
+COPY --from=build --chown=65532:65532 /out/state/ /var/lib/
 COPY --from=build /out/skyfeed /skyfeed
 COPY --from=build /out/skyfeed-agent /skyfeed-agent
 
