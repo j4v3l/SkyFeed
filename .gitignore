@@ -10,6 +10,7 @@ secrets/
 *.test
 *.out
 coverage.*
+!coverage.go
 *.prof
 
 # Local state
