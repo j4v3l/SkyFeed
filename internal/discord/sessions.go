@@ -145,6 +145,19 @@ func (manager *SessionManager) Update(session Session) error {
 	return nil
 }
 
+// consume claims the exact confirmation that was checked for ownership.
+// Concurrent confirm/cancel clicks can read the same session, but only one wins.
+func (manager *SessionManager) consume(session Session) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	current, ok := manager.sessions[session.ID]
+	if !ok || current != session {
+		return false
+	}
+	manager.deleteLocked(session.ID, current)
+	return manager.now().Before(current.ExpiresAt)
+}
+
 func (manager *SessionManager) Delete(id string) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()

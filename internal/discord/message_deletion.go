@@ -173,21 +173,19 @@ func (router *Router) prepareMessageDeletion(session Session, reason, input stri
 }
 
 func (router *Router) handleDeleteMessageComponent(request ComponentRequest, responder InteractionResponder, session Session, action string) error {
-	if action == "delete-cancel" {
-		router.sessions.Delete(session.ID)
-		return responder.UpdateMessage(messageUpdate(infoMessage("Deletion cancelled", "No Discord message was deleted and no moderation case was created.")).ClearComponents())
-	}
-	if action != "delete-confirm" {
+	validConfirm := action == "delete-confirm" && session.Reason != "" && session.TargetMessageID != 0
+	if (!validConfirm && action != "delete-cancel") || !router.sessions.consume(session) {
 		return responder.CreateMessage(errorMessage("This deletion control is invalid or expired."))
+	}
+	if action == "delete-cancel" {
+		return responder.UpdateMessage(messageUpdate(infoMessage("Deletion cancelled", "No Discord message was deleted and no moderation case was created.")).ClearComponents())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "admin") {
 		cancel()
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage("Your SkyFeed Admin authorization changed before confirmation.")).ClearComponents())
 	}
 	cancel()
-	router.sessions.Delete(session.ID)
 	return router.executeMessageDeletion(session, responder)
 }
 
