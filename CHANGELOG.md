@@ -5,6 +5,33 @@ versioning after the first public preview.
 
 ## Unreleased
 
+### Added
+
+- Private personal dashboards, watch previews, daily quiet hours and recent
+  feeder handoffs in aircraft cards.
+- A private feeder reliability view and traffic comparisons for completed UTC
+  hours, days and weeks with explicit sample coverage.
+- Read-only `skyfeed doctor` diagnostics and `skyfeed backup verify` for
+  isolated restore and migration checks.
+
+### Changed
+
+- The development build uses Discord command schema 20 and SQLite schema 18.
+  Back up before upgrading. Older report rows have unknown minute coverage.
+- Updated Go, container, Nix and dependency pins. The existing CI workflow now
+  verifies fresh data volumes, offline recovery and new commit attribution.
+- Reduced per-sample copying in bounded aircraft history and added a
+  reproducible 100-feeder exercise.
+
+### Fixed
+
+- Agent recovery, single-use confirmations, local file handling, feeder
+  capacity enforcement and command option delivery.
+- Fresh non-root Compose installations now initialize private state paths.
+  A Linux helper prepares access for file-mounted credentials.
+
+See [release readiness](docs/release-readiness.md) for remaining validation.
+
 ## 0.1.3 - 2026-09-09
 
 ### Changed

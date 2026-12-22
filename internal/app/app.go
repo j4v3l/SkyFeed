@@ -675,19 +675,27 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 	}
 	if cfg.ADSBDB.Enabled {
 		providers = append(providers, "ADSBDB")
-		attribution = append(attribution, privacy.Attribution{Provider: "ADSBDB", Notice: "Aircraft and route data provided by ADSBDB"})
+		notice := "Aircraft metadata by ADSBDB"
+		if cfg.ADSBDB.RouteEnabled {
+			notice += ". Routes by David Taylor and Jim Mason via ADSBDB"
+		}
+		attribution = append(attribution, privacy.Attribution{Provider: "ADSBDB", Notice: notice})
 	}
 	providers = append(providers, "aviationweather.gov")
 	attribution = append(attribution, privacy.Attribution{Provider: "aviationweather.gov", Notice: aviationweather.Attribution})
 	if cfg.PlaneAlert.Enabled {
 		providers = append(providers, "plane-alert-db")
-		attribution = append(attribution, privacy.Attribution{Provider: "plane-alert-db", Notice: planealert.Attribution})
+		notice := planealert.Attribution
+		if cfg.PlaneAlert.URL != "" && cfg.PlaneAlert.URL != planealert.DefaultCSVURL {
+			notice = "Custom aircraft reference list configured by the operator"
+		}
+		attribution = append(attribution, privacy.Attribution{Provider: "plane-alert-db", Notice: notice})
 	}
 	retention := []privacy.Retention{
 		{Category: "raw aircraft snapshots", Period: "memory only. Feeder handoffs and track points expire after 15 minutes"},
 		{Category: "weather observations", Period: "bounded in-memory TTL cache only"},
 		{Category: "interaction sessions", Period: "up to 15 minutes"},
-		{Category: "member preferences and quiet hours", Period: "SQLite until changed or removed"},
+		{Category: "display units, dashboard filters and quiet hours", Period: "SQLite until changed or removed"},
 		{Category: "hourly traffic totals and sample coverage", Period: "SQLite until operator purge"},
 		{Category: "moderation cases", Period: "365 days"},
 	}
