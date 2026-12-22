@@ -5,7 +5,7 @@ title: Project status
 
 # Project status
 
-SkyFeed `v0.1.1` is the current public preview. The application is usable for a
+SkyFeed [v0.1.3](releases/v0.1.3.md) is the current public preview. The application is usable for a
 local receiver today, but the preview label is intentional: long-running ARM64
 validation and the first production community-agent deployment remain before a
 stable release.
@@ -16,12 +16,12 @@ stable release.
   immutable last-known-good snapshots and independent source health.
 - Native Discord commands, autocomplete, mobile-first cards, pagination,
   weather, inferred airport movement, memory-only tracks, dashboard updates,
-  reports, and privacy-aware help.
+  reports, live flight leaders, personal display units, and privacy-aware help.
 - Exact and best-effort watch rules, emergency squawk handling, cooldowns,
   hysteresis, feeder-health recovery, and separate alert priorities.
 - Existing-role access tiers and moderation with Discord permission and role
-  hierarchy enforcement, private confirmation, durable cases, and bounded log
-  retries.
+  hierarchy enforcement, private confirmation, audited message deletion, durable cases,
+  and bounded log retries.
 - SQLite WAL persistence with forward-only migrations, coalesced report writes,
   backup/restore commands, and no one-second raw snapshot retention.
 - Optional ADSBDB, adsb.lol, airplanes.live, AviationWeather.gov, and
@@ -46,7 +46,7 @@ stable release.
 
 - Complete the 24-hour soak and 15-minute CPU/RSS measurement on the intended
   ARM64 host.
-- Run the x86_64 NixOS VM service test on an x86_64 Linux builder.
+- Keep the x86_64 NixOS VM service test passing in CI.
 - Rehearse upgrade, rollback, backup/restore, token rotation, and disaster
   recovery using the published image.
 - Exercise a community feeder over the selected private mesh or authenticated
