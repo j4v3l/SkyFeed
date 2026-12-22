@@ -16,6 +16,42 @@ An exit code of 0 means all checks passed, 1 means a runtime check failed,
 and 2 means usage or configuration needs attention. Fix configuration first
 when the network checks are skipped.
 
+## Linux Compose permissions
+
+The `dev` image prepares `/var/lib/skyfeed` and `/var/lib/skyfeed-agent` with
+mode `0700` for container UID 65532. New named volumes inherit those
+permissions. Existing populated volumes keep their previous ownership.
+Back them up before making changes. Avoid deleting a volume to fix permissions.
+
+A read-only bind mount preserves the host file's access rules. A token owned
+by your login with mode `0600` can be unreadable to the container. With a
+local Docker daemon and a filesystem that supports POSIX ACLs, run
+`sh deploy/compose-access.sh discord skyfeed:local` from the repository root
+for a new bot credential. Use `agent` for a new enrollment file. Supply your
+trusted, locally available image name as the second argument if it differs.
+The helper requires Linux `setfacl` and `stat` and a private `secrets` directory
+owned by the caller with mode `0700`.
+
+The helper runs a disposable offline migration with a synthetic token. It
+checks the resulting host UID so user namespace mappings are respected. It
+replaces access ACLs on the selected credential, granting read access only to
+its owner and the mapped UID. For an agent it also grants the mapped user
+search access to the dedicated enrollment directory without listing access.
+The real credential is never mounted into the probe. Use `getfacl -n` to
+inspect the result. A group mask in `ls -l` can reflect the named ACL entry
+even when the owning group has no rights. Reapply after replacing the file or
+changing Docker's UID mapping. For a secret manager or existing custom ACLs,
+keep those access controls and grant equivalent read access directly.
+
+For a fresh install pinned to v0.1.3, the published image lacks these state
+directories. After building the current local image and preparing the token,
+use the following command once with the same Compose project and empty volume.
+It initializes ownership without opening SQLite. Then start the pinned image.
+
+```sh
+SKYFEED_IMAGE=skyfeed:local docker compose --env-file .env -f deploy/compose.yaml run --rm --no-deps skyfeed version
+```
+
 ## Startup checks
 
 1. Validate Compose rendering and `config check`.
@@ -143,8 +179,8 @@ sidecars remain, preserve them for recovery before retrying.
 ### Test a candidate image
 
 Use `sh test/recovery/check-image.sh skyfeed:ci` with a locally built image.
-The container check in CI runs this same procedure. It creates a disposable
-Docker volume, initializes a clean database, takes a backup, verifies it from
+The container check in CI runs this same procedure. It checks both Compose data paths
+with disposable volumes, initializes a clean database, takes a backup, verifies it from
 a read-only mount with a separate work directory, restores it and reopens the
 database. It uses synthetic configuration and disables network access. It
 does not test your production backup. Verify that file separately and rehearse
