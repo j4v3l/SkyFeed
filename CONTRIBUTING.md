@@ -43,7 +43,10 @@ nix flake check
   promotion pull request to `main`.
 - Disable automatic Cursor co-author trailers for this repository. Check new
   commits with `sh scripts/check-attribution.sh origin/dev HEAD` before pushing.
-  CI flags new Cursor credits on pull requests and after direct pushes.
+  The check covers commit authors, co-author trailers and GitHub noreply
+  addresses. CI flags new credits on pull requests and after direct pushes.
+  Run the check locally before a signed push to catch a credit before it
+  enters published history.
 - Keep PRs focused; prefer small, reviewable diffs.
 - Match existing Go style (`gofmt`), package layout, and test patterns.
 - Add or update tests for behavioral changes.
