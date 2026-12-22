@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/secretfile"
 )
 
 const maxTokenBytes = 4096
@@ -102,7 +103,11 @@ type LookupEnv func(string) (string, bool)
 type ReadFile func(string) ([]byte, error)
 
 func Load() (Config, error) {
-	return LoadWith(os.LookupEnv, os.ReadFile)
+	return LoadWith(os.LookupEnv, ReadTokenFile)
+}
+
+func ReadTokenFile(path string) ([]byte, error) {
+	return secretfile.Read(path, maxTokenBytes)
 }
 
 func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
