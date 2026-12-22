@@ -1039,13 +1039,13 @@ func Help(now time.Time, manageGuild bool) discord.Embed {
 	embed := base("Help", Scope, now).WithDescription("👋 **WHAT WOULD YOU LIKE TO DO?**\nStart with a task below. SkyFeed shows a quick answer first and keeps deeper details behind controls.")
 	embed.Fields = []discord.EmbedField{
 		section("✈️ Explore aircraft", "`/nearby` `/traffic` `/aircraft` `/route` `/airport`\n`/airline` `/squawk` `/emergency` `/top live` `/top traffic`"),
-		section("🔔 Alerts", "Use `/watch` for personal rules. Operators can configure server delivery with `/alerts`."),
+		section("🔔 Alerts", "Try `/watch preview` before saving a rule. Pause personal matches with `/preferences quiet-hours`. Operators configure delivery with `/alerts`."),
 		section("📊 Reports & health", "`/status` `/feeder` `/reports` `/privacy`"),
 		section("🛡️ Moderation", "Authorized moderators can warn, timeout, kick, ban, and review case history with `/moderation`. SkyFeed Admins with Manage Messages can securely delete a message by link, ID, or its context menu."),
 		section("⚙️ Preferences", "Use `/preferences units` to choose imperial, aviation, or metric values for your own views."),
 	}
 	if manageGuild {
-		embed.Fields = append(embed.Fields, section("🔧 Administration", "Use `/settings`, `/feeders`, and `/audit` for server configuration and diagnostics. Role changes also require Manage Roles."))
+		embed.Fields = append(embed.Fields, section("🔧 Administration", "Use `/settings`, `/feeders reliability`, and `/audit` for configuration and diagnostics. Role changes also require Manage Roles."))
 	}
 	return BoundEmbed(embed)
 }

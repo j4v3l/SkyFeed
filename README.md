@@ -138,6 +138,21 @@ the live dashboard use the server default. Command filters named `radius-nm`
 and altitude-in-feet remain explicit canonical inputs regardless of display
 preference.
 
+On `dev`, try `/watch preview kind:callsign-prefix value:SKY` and select a
+feeder. The private response explains the match and shows up to five examples.
+Operator, owner and type previews check up to 2,000 visible aircraft against
+fresh cached metadata. No provider request, rule, alert or cooldown is created
+by the preview. **Save personal watch** is available for five minutes. A
+personal rule belongs to its creator and can produce a match in the configured
+server alerts channel. Operators can still use `/watch add server:true`.
+
+Set a daily pause with `/preferences quiet-hours start:22:00 end:07:00 timezone:America/New_York`.
+Omitting the zone uses UTC. The start is inclusive and the end is exclusive.
+Run the command with no options to view your schedule privately or use
+`clear:true` to remove it. Quiet hours suppress new matches from your personal
+rules. They do not mute other members, server rules or emergency alerts, or
+replay missed matches. SkyFeed stores one schedule per member and server.
+
 `/alerts configure` can target the Movements category (takeoff, landing, and
 approach, feeder-only) in addition to watches, emergencies, feeder health, and
 interesting aircraft. Movement alerts use `#flight-alerts` unless a custom

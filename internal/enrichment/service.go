@@ -119,6 +119,13 @@ func (service *Service) Enqueue(icao, callsign string) AdmissionResult {
 	}
 }
 
+// Preview reads only fresh cached data and never schedules a refresh.
+func (service *Service) Preview(icao, callsign string) (domain.Enrichment, bool) {
+	_, _, key := NormalizeKey(icao, callsign)
+	value, ok, stale, err := service.cache.Get(key)
+	return value, ok && err == nil && !stale && value.Found && value.Aircraft != nil && value.ICAO == icao
+}
+
 func (service *Service) Cached(icao, callsign string) (domain.Enrichment, bool, error) {
 	_, _, key := NormalizeKey(icao, callsign)
 	value, ok, stale, err := service.cache.Get(key)
