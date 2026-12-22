@@ -36,7 +36,7 @@ func NewCLI(stdout, stderr io.Writer) CLI {
 		Stdout:    stdout,
 		Stderr:    stderr,
 		LookupEnv: os.LookupEnv,
-		ReadFile:  os.ReadFile,
+		ReadFile:  config.ReadTokenFile,
 	}
 }
 
@@ -53,6 +53,12 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 			return ExitUsage
 		}
 		return cli.run(ctx)
+	case "doctor":
+		if len(args) != 1 {
+			cli.usage()
+			return ExitUsage
+		}
+		return cli.doctor(ctx)
 	case "healthcheck":
 		if len(args) != 1 {
 			cli.usage()
@@ -79,6 +85,17 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 		}
 		return cli.migrate(ctx)
 	case "backup":
+		if len(args) > 1 && args[1] == "verify" {
+			if len(args) < 3 || len(args) > 4 {
+				cli.usage()
+				return ExitUsage
+			}
+			workDir := ""
+			if len(args) == 4 {
+				workDir = args[3]
+			}
+			return cli.verifyBackup(ctx, args[2], workDir)
+		}
 		if len(args) != 2 {
 			cli.usage()
 			return ExitUsage
@@ -297,5 +314,5 @@ func (cli CLI) healthcheck(ctx context.Context) int {
 }
 
 func (cli CLI) usage() {
-	_, _ = fmt.Fprintln(cli.Stderr, "usage: skyfeed <run|healthcheck|migrate|backup PATH|restore PATH|source check|commands sync|version|config check>")
+	_, _ = fmt.Fprintln(cli.Stderr, "usage: skyfeed <run|doctor|healthcheck|migrate|backup PATH|backup verify PATH [WORKDIR]|restore PATH|source check|commands sync|version|config check>")
 }

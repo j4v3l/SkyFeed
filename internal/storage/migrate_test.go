@@ -14,7 +14,7 @@ import (
 )
 
 func TestMigrationFromEveryPriorSchemaVersion(t *testing.T) {
-	for version := 1; version <= 14; version++ {
+	for version := 1; version < SchemaVersion; version++ {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			ctx := context.Background()
 			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "migration.db"))
@@ -27,7 +27,7 @@ func TestMigrationFromEveryPriorSchemaVersion(t *testing.T) {
 				t.Fatalf("upgrade from schema %d: %v", version, err)
 			}
 			var latest int
-			if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latest); err != nil || latest != 15 {
+			if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latest); err != nil || latest != SchemaVersion {
 				t.Fatalf("latest schema=%d err=%v", latest, err)
 			}
 		})

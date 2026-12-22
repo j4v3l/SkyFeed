@@ -1,5 +1,21 @@
 # SkyFeed operations
 
+## Read-only diagnostics on `dev`
+
+Run `skyfeed doctor` on the same host or inside the running service container
+(`docker compose exec skyfeed /skyfeed doctor` with your normal Compose flags).
+It validates the configuration and mounted token locally, checks the three
+readsb JSON endpoints and aircraft timestamps, then checks liveness, readiness
+and overall status from `/healthz`. The checks have an eight-second network
+budget. An empty aircraft list is valid.
+
+The report uses fixed descriptions and setting names. It omits paths, secrets,
+response bodies, IDs and network addresses. The command skips Discord,
+optional providers and SQLite. Use `source check` for the configured fallback.
+An exit code of 0 means all checks passed, 1 means a runtime check failed,
+and 2 means usage or configuration needs attention. Fix configuration first
+when the network checks are skipped.
+
 ## Startup checks
 
 1. Validate Compose rendering and `config check`.
@@ -102,6 +118,17 @@ adsb.lol observations; ADSBDB routes never enter SQLite. Use the binary's
 `backup` command while running. Choose a new filename on a filesystem that
 supports hard links. SkyFeed creates new databases and backups with owner-only
 access. Check existing file permissions separately.
+
+On `dev`, run `skyfeed backup verify /absolute/backup.db [WORKDIR]` after each
+backup. It returns 0 only after an isolated restore, migration to the current
+schema, SQLite integrity and foreign-key checks, sample reads and cleanup.
+Any failure returns nonzero. Use this in the job that creates your backups.
+The command does not load the service configuration, open the live database
+or contact any service. Supply a trusted, standalone backup without SQLite
+sidecars. By default the private temporary directory sits beside the backup.
+For read-only media, pass an absolute, writable working directory with space
+for the restored database and migration journal. Keep a separate recovery
+drill to validate real service startup and Discord access.
 
 Stop the application before `restore`. Use a standalone SkyFeed backup. The
 restore command checks the staged copy before moving the current database and

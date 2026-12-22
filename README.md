@@ -392,11 +392,23 @@ provider stack:
 Metrics never label ICAO, callsign, guild, channel, user IDs, airport codes, or
 coordinates.
 
+On `dev`, run `skyfeed doctor` in the running service's network namespace for a
+redacted configuration, receiver and health check. It skips Discord, optional
+providers and the database. See [diagnostic and backup checks](docs/operations.md).
+
 Create a consistent SQLite backup inside the persistent volume:
 
 ```sh
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml exec skyfeed \
   /skyfeed backup /var/lib/skyfeed/skyfeed-backup.db
+```
+
+On `dev`, check the backup without stopping SkyFeed. The command restores and
+migrates a temporary copy and checks integrity, relationships and sample reads.
+
+```sh
+docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml exec skyfeed \
+  /skyfeed backup verify /var/lib/skyfeed/skyfeed-backup.db
 ```
 
 Restore only while the application is stopped. The restore validates the

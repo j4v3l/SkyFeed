@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/buildinfo"
+	"github.com/j4v3l/SkyFeed/internal/secretfile"
 	"github.com/j4v3l/SkyFeed/internal/source/agent"
 )
 
@@ -96,12 +97,9 @@ func readEnrollmentToken() (string, error) {
 	if file == "" {
 		return "", nil
 	}
-	data, err := os.ReadFile(file)
+	data, err := secretfile.Read(file, 512)
 	if err != nil {
 		return "", fmt.Errorf("read SKYFEED_AGENT_ENROLLMENT_FILE: %w", err)
-	}
-	if len(data) > 512 {
-		return "", fmt.Errorf("enrollment file is oversized")
 	}
 	token := strings.TrimSpace(string(data))
 	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
