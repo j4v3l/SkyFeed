@@ -39,14 +39,18 @@ emergency.
 The aggregate view rebuilds at most four times per second. Duplicate ICAO
 observations select the freshest valid aircraft and retain the approved feeders
 that currently see it. Track history is memory-only, sampled at most every five
-seconds, and capped at 5,000 aircraft with 180 points each.
+seconds, and capped at 5,000 aircraft with 180 points each. A circular buffer
+holds the most recent points. The same records hold up to 12 recent
+coverage intervals with up to eight feeder IDs each. Receiver names are
+resolved against the current registry when a timeline is opened.
 
 ## Persistence
 
 SQLite runs in WAL mode with foreign keys, a busy timeout, embedded forward-only
 migrations, and one controlled writer path. Configuration, role/channel
 bindings, watch rules, alert state, feeder enrollment, moderation cases,
-report rollups, and derived source-labeled route sightings survive restart.
+personal dashboard filters, quiet hours, hourly rollups with sample coverage
+and derived source-labeled route sightings survive restart.
 Raw one-second snapshots and track points are not stored.
 
 Redis and PostgreSQL are intentionally absent. They become relevant only if a

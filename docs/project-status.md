@@ -5,10 +5,19 @@ title: Project status
 
 # Project status
 
-SkyFeed [v0.1.3](releases/v0.1.3.md) is the current public preview. The application is usable for a
-local receiver today, but the preview label is intentional: long-running ARM64
-validation and the first production community-agent deployment remain before a
-stable release.
+[v0.1.3](releases/v0.1.3.md) is the current public preview. A stable
+release still requires validation on the deployment host and in a real guild.
+
+## New on dev
+
+All [eight roadmap items](roadmap.md) are implemented. Members can preview a
+watch, set quiet hours, save a private dashboard and inspect feeder handoffs.
+Administrators can review delivery history, and operators can compare
+completed traffic periods. The CLI adds `doctor` and `backup verify`.
+
+The development build uses Discord command schema 20 and SQLite schema 18.
+Back up the database and use the [release checklist](release-readiness.md)
+before upgrading. These changes have not been promoted to the published image.
 
 ## Available in the preview
 
@@ -54,4 +63,4 @@ stable release.
 - Complete desktop and mobile acceptance in a development guild.
 
 See [performance.md](performance.md) for current measurements and
-[roadmap.md](roadmap.md) for planned validation.
+[release readiness](release-readiness.md) for verified results and open checks.
