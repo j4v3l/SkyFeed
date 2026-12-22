@@ -128,8 +128,8 @@ On startup, SkyFeed can auto-bind access tiers when these env vars are set:
 `SKYFEED_DISCORD_ADMIN_ROLE_ID`, `SKYFEED_DISCORD_OPERATOR_ROLE_ID`, and
 `SKYFEED_DISCORD_MODERATOR_ROLE_ID`. The `@SkyFeed Admin` Discord role should
 include **Manage Roles** so admins can assign Operator and Moderator roles to
-members. Run `python3 scripts/setup-discord-governance.py` to apply channel
-permission overwrites and post server rules to `#server-guide`.
+members. Set channel permissions in Discord using the table below, then post
+the server rules to `#server-guide`.
 
 ### Channel access by role
 
