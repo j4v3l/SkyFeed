@@ -237,64 +237,6 @@ func moderationExecutionFromCommand(request CommandRequest) (ModerationExecution
 	}, nil
 }
 
-func (router *Router) authorizedTier(ctx context.Context, guildID uint64, roleIDs []uint64, administrator bool, required string) bool {
-	if administrator && required == "admin" {
-		return true
-	}
-	bindings, err := router.repository.RoleBindings(ctx, guildID)
-	if err != nil {
-		return false
-	}
-	requiredRank := tierRank(required)
-	for _, binding := range bindings {
-		if tierRank(binding.Tier) < requiredRank || !containsID(roleIDs, binding.RoleID) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func tierRank(tier string) int {
-	switch tier {
-	case "operator":
-		return 1
-	case "moderator":
-		return 2
-	case "admin":
-		return 3
-	default:
-		return 0
-	}
-}
-
-func containsID(values []uint64, wanted uint64) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
-}
-
-func hasNativeModerationPermission(permissions disgocord.Permissions, administrator bool, action string) bool {
-	if administrator || permissions.Has(disgocord.PermissionAdministrator) {
-		return true
-	}
-	switch action {
-	case "kick":
-		return permissions.Has(disgocord.PermissionKickMembers)
-	case "ban", "unban":
-		return permissions.Has(disgocord.PermissionBanMembers)
-	case "delete-message":
-		return permissions.Has(disgocord.PermissionManageMessages)
-	case "case", "history":
-		return permissions.Has(disgocord.PermissionModerateMembers) || permissions.Has(disgocord.PermissionKickMembers) || permissions.Has(disgocord.PermissionBanMembers)
-	default:
-		return permissions.Has(disgocord.PermissionModerateMembers)
-	}
-}
-
 func nativeModerationPermissionMessage(action string) string {
 	switch action {
 	case "kick":

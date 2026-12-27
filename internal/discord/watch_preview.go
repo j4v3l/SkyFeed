@@ -30,6 +30,9 @@ func watchDraft(request CommandRequest) (domain.WatchRule, error) {
 	if value == "" || utf8.RuneCountInString(value) > 64 || strings.ContainsAny(value, "\r\n\t") {
 		return domain.WatchRule{}, errors.New("watch values must contain 1–64 characters on one line")
 	}
+	if kind == domain.RuleSquawk && !squawkPattern.MatchString(value) {
+		return domain.WatchRule{}, errors.New("squawk codes must contain exactly four octal digits (0–7)")
+	}
 	bestEffort := kind == domain.RuleOperator || kind == domain.RuleOwner || kind == domain.RuleAircraftType
 	minimum := 2
 	if bestEffort {
@@ -57,30 +60,7 @@ func (router *Router) previewWatch(request CommandRequest, responder Interaction
 			scope = d.DisplayName
 		}
 	}
-	cache, _ := router.enrichment.(previewCache)
-	matches := render.FactGroup{Title: "Matching aircraft"}
-	total, checked, known := 0, 0, 0
-	for _, aircraft := range snapshot.Aircraft {
-		var metadata domain.Enrichment
-		if rule.BestEffortEnrichment {
-			if cache == nil || checked >= maxPreviewLookups {
-				break
-			}
-			checked++
-			value, ok := cache.Preview(aircraft.ICAO, aircraft.Callsign)
-			if !ok {
-				continue
-			}
-			known++
-			metadata = value
-		}
-		if rules.PreviewMatch(rule, aircraft, metadata) {
-			total++
-			if len(matches.Lines) < render.DefaultPageSize {
-				matches.Lines = append(matches.Lines, render.Facts(render.InlineCode(aircraft.ICAO), render.PlainText(aircraft.Callsign), render.PlainText(aircraft.Registration)))
-			}
-		}
-	}
+	matches, total, checked, known, cache := router.watchMatches(rule, snapshot)
 	label, condition := string(rule.Type), "equals"
 	if rule.Type == domain.RuleCallsignPrefix {
 		label, condition = "Callsign", "starts with"
@@ -96,14 +76,14 @@ func (router *Router) previewWatch(request CommandRequest, responder Interaction
 	if total == 0 {
 		matches.Lines = []string{"No matching aircraft in the checked data."}
 	}
-	explanation := "Saved watches require two observations. Matches use the server's configured alerts channel."
+	explanation := "Saved watches require two observations."
 	if rule.BestEffortEnrichment {
-		explanation = fmt.Sprintf("Best effort • Fresh cached metadata for %d of %d checked (%d visible). No lookups sent. Matches use the server's alerts channel.", known, checked, len(snapshot.Aircraft))
+		explanation = fmt.Sprintf("Best effort • Fresh cached metadata for %d of %d checked (%d visible). No lookups sent.", known, checked, len(snapshot.Aircraft))
 		if cache == nil {
 			explanation = "Cached metadata is unavailable. This watch needs ADSBDB enrichment to match."
 		}
 	}
-	embed := render.Card(render.CardModel{View: "Watch preview", Status: summary, Purpose: explanation, Timestamp: router.now(), Sections: []render.FactGroup{matches}, Footer: "Private preview • Nothing saved or sent • No cooldown started"})
+	embed := render.Card(render.CardModel{View: "Watch preview", Status: summary, Purpose: explanation, Timestamp: router.now(), Sections: []render.FactGroup{matches, router.watchDelivery(rule)}, Footer: "Private preview • Nothing saved or sent • No cooldown started"})
 	message := render.SafeMessage(embed, true)
 	if router.repository == nil {
 		return responder.CreateMessage(message)
@@ -149,8 +129,54 @@ func (router *Router) confirmWatch(session Session, action string, responder Int
 	}
 	rule, err := router.repository.CreateWatchRule(ctx, draft)
 	if err != nil {
-		return finish(errorMessage("The watch rule could not be saved."))
+		return finish(watchWriteError(err))
 	}
 	router.requestRuleReload()
 	return finish(infoMessage("Watch rule saved", fmt.Sprintf("Personal rule %d watches %s %s.", rule.ID, rule.Type, rule.Value)))
+}
+
+// Preview reads the same bounded, in-memory snapshot and metadata cache as
+// Discord. Only the count is returned outside the bot.
+func (router *Router) previewWatchCount(rule domain.WatchRule) string {
+	if router.snapshots == nil {
+		return "No live traffic to check."
+	}
+	snapshot, _, err := router.snapshotFor(rule.GuildID, string(rule.FeederScope))
+	if err != nil || snapshot == nil || snapshot.FetchedAt.IsZero() || (snapshot.Health.Aircraft.Status != domain.HealthHealthy && snapshot.Health.Aircraft.Status != domain.HealthDegraded) {
+		return "No fresh traffic to check. You can still save this watch."
+	}
+	_, total, checked, known, _ := router.watchMatches(rule, snapshot)
+	if rule.BestEffortEnrichment {
+		return fmt.Sprintf("%d matching aircraft · cached metadata available for %d of %d checked.", total, known, checked)
+	}
+	return fmt.Sprintf("%d matching aircraft in the current snapshot.", total)
+}
+
+func (router *Router) watchMatches(rule domain.WatchRule, snapshot *domain.Snapshot) (render.FactGroup, int, int, int, previewCache) {
+	cache, _ := router.enrichment.(previewCache)
+	matches := render.FactGroup{Title: "Matching aircraft"}
+	total, checked, known := 0, 0, 0
+	for _, aircraft := range snapshot.Aircraft {
+		var metadata domain.Enrichment
+		if rule.BestEffortEnrichment {
+			if cache == nil || checked >= maxPreviewLookups {
+				break
+			}
+			checked++
+			value, ok := cache.Preview(aircraft.ICAO, aircraft.Callsign)
+			if !ok {
+				continue
+			}
+			known++
+			metadata = value
+		}
+		if rules.PreviewMatch(rule, aircraft, metadata) {
+			total++
+			if len(matches.Lines) < render.DefaultPageSize {
+				matches.Lines = append(matches.Lines, render.Facts(render.InlineCode(aircraft.ICAO), render.PlainText(aircraft.Callsign), render.PlainText(aircraft.Registration)))
+			}
+		}
+	}
+
+	return matches, total, checked, known, cache
 }

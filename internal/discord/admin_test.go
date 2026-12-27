@@ -20,6 +20,7 @@ func TestAdministrativeCommandsPersistAndAuthorize(t *testing.T) {
 	defer repository.Close()
 	router := NewRouter(snapshotStub{testSnapshot(time.Now())}, NewSessionManager(100, 10, time.Minute), 42, time.Now())
 	router.SetRepository(repository)
+	fake := testControl(t, router, repository)
 
 	unauthorized := &responseRecorder{}
 	request := CommandRequest{Name: "watch", Subcommand: "add", UserID: 7, GuildID: 42, ChannelID: 9, Strings: map[string]string{"kind": "icao", "value": "abc123"}, Bools: map[string]bool{"server": true}}
@@ -34,6 +35,7 @@ func TestAdministrativeCommandsPersistAndAuthorize(t *testing.T) {
 	if err := router.HandleCommand(CommandRequest{Name: "settings", Group: "roles", Subcommand: "bind", UserID: 7, GuildID: 42, ChannelID: 9, ManageGuild: true, Administrator: true, Strings: map[string]string{"tier": "admin"}, IDs: map[string]uint64{"role": 88}}, roleResponse); err != nil {
 		t.Fatal(err)
 	}
+	approveInteraction(t, router, 7, roleResponse)
 	request.ManageGuild = true
 	request.Administrator = true
 	request.RoleIDs = []uint64{88}
@@ -55,22 +57,17 @@ func TestAdministrativeCommandsPersistAndAuthorize(t *testing.T) {
 		t.Fatalf("bindings=%+v err=%v", bindings, err)
 	}
 
-	tested := ""
-	router.SetTestSender(func(_ context.Context, guildID uint64, purpose string) error {
-		if guildID != 42 {
-			t.Fatalf("guildID=%d", guildID)
-		}
-		tested = purpose
-		return nil
-	})
 	response := &responseRecorder{}
 	if err := router.HandleCommand(CommandRequest{Name: "settings", Subcommand: "test", UserID: 7, GuildID: 42, ManageGuild: true, RoleIDs: []uint64{88}, Strings: map[string]string{"purpose": "alerts"}}, response); err != nil {
 		t.Fatal(err)
 	}
-	if tested != "alerts" || len(response.created) != 1 {
-		t.Fatalf("tested=%q responses=%d", tested, len(response.created))
+	if fake.sends.Load() != 0 {
+		t.Fatal("sent without confirmation")
 	}
-
+	approveInteraction(t, router, 7, response)
+	if fake.sends.Load() != 1 {
+		t.Fatal("test did not send exactly once")
+	}
 	paused := &responseRecorder{}
 	if err := router.HandleCommand(CommandRequest{Name: "settings", Subcommand: "pause-alerts", UserID: 7, GuildID: 42, ManageGuild: true, RoleIDs: []uint64{88}}, paused); err != nil {
 		t.Fatal(err)
@@ -116,6 +113,7 @@ func TestSettingsPermissionAgreementForRoleChanges(t *testing.T) {
 	}
 	router := NewRouter(snapshotStub{testSnapshot(time.Now())}, NewSessionManager(100, 10, time.Minute), 42, time.Now())
 	router.SetRepository(repository)
+	testControl(t, router, repository)
 	base := CommandRequest{Name: "settings", UserID: 7, GuildID: 42, ChannelID: 9, ManageGuild: true, Permissions: disgocord.PermissionManageGuild, RoleIDs: []uint64{88}}
 	normal := &responseRecorder{}
 	request := base
@@ -139,5 +137,33 @@ func TestSettingsPermissionAgreementForRoleChanges(t *testing.T) {
 	request.Group, request.Subcommand = "roles", "list"
 	if err := router.HandleCommand(request, roleList); err != nil || len(roleList.created) != 1 || strings.Contains(roleList.created[0].Embeds[0].Title, "Error") {
 		t.Fatalf("read-only role list denied: err=%v response=%#v", err, roleList.created)
+	}
+}
+
+func TestAlertCooldownOmittedVersusExplicitZero(t *testing.T) {
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "alerts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	router := NewRouter(snapshotStub{testSnapshot(time.Now())}, nil, 42, time.Now())
+	router.SetRepository(store)
+	testControl(t, router, store)
+	if err := store.EnsureGuild(t.Context(), 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRoleBinding(t.Context(), storage.RoleBinding{GuildID: 42, Tier: "operator", RoleID: 99}); err != nil {
+		t.Fatal(err)
+	}
+	request := CommandRequest{Name: "alerts", Subcommand: "configure", RoleIDs: []uint64{99}, GuildID: 42, UserID: 7, Administrator: true, ManageGuild: true, Strings: map[string]string{"category": "watch"}, Bools: map[string]bool{"enabled": true}}
+	for _, want := range []time.Duration{15 * time.Minute, 0} {
+		if err := router.HandleCommand(request, &responseRecorder{}); err != nil {
+			t.Fatal(err)
+		}
+		configs, err := store.AlertConfigs(t.Context(), 42)
+		if err != nil || len(configs) != 1 || configs[0].Cooldown != want {
+			t.Fatalf("want %s: %+v, %v", want, configs, err)
+		}
+		request.Ints = map[string]int{"cooldown-minutes": 0}
 	}
 }

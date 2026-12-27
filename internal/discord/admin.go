@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,6 +13,13 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/domain"
 	"github.com/j4v3l/SkyFeed/internal/storage"
 )
+
+func watchWriteError(err error) disgocord.MessageCreate {
+	if errors.Is(err, storage.ErrWatchLimit) {
+		return errorMessage(fmt.Sprintf("This server has reached its limit of %d enabled watches. Disable or remove a watch first.", storage.MaxEnabledWatches))
+	}
+	return errorMessage("The watch rule could not be saved.")
+}
 
 func (router *Router) handleWatch(request CommandRequest, responder InteractionResponder) error {
 	if router.repository == nil {
@@ -28,13 +36,12 @@ func (router *Router) handleWatch(request CommandRequest, responder InteractionR
 		if err != nil {
 			return responder.CreateMessage(errorMessage(err.Error()))
 		}
-		serverScope := request.Bools["server"]
-		if serverScope && (!(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator")) {
-			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required for server watch rules."))
+		if draft.ServerScope {
+			return router.saveSetting(request, ControlChange{Kind: "watch", Rule: string(draft.Type), Value: draft.Value, Feeder: string(draft.FeederScope)}, responder)
 		}
 		rule, err := router.repository.CreateWatchRule(ctx, draft)
 		if err != nil {
-			return responder.CreateMessage(errorMessage("The watch rule could not be saved."))
+			return responder.CreateMessage(watchWriteError(err))
 		}
 		router.requestRuleReload()
 		return responder.CreateMessage(infoMessage("Watch rule saved", fmt.Sprintf("Rule %d watches %s %s.", rule.ID, rule.Type, rule.Value)))
@@ -64,16 +71,17 @@ func (router *Router) changeWatch(ctx context.Context, request CommandRequest, r
 	if err != nil || id <= 0 {
 		return responder.CreateMessage(errorMessage("Select a valid saved watch rule."))
 	}
-	rules, err := router.repository.WatchRules(ctx, request.GuildID, request.UserID, 500)
+	rule, found, err := router.repository.VisibleWatchRule(ctx, request.GuildID, request.UserID, id)
 	if err != nil {
 		return responder.CreateMessage(errorMessage("Watch rules could not be loaded."))
 	}
-	for _, rule := range rules {
-		if rule.ID != id {
-			continue
-		}
-		if rule.ServerScope && (!(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator")) {
-			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required for that rule."))
+	if found {
+		if rule.ServerScope {
+			c := ControlChange{Kind: "watchState", ID: strconv.FormatInt(id, 10), Enabled: request.Subcommand == "enable"}
+			if request.Subcommand == "remove" {
+				c.Kind = "removeWatch"
+			}
+			return router.saveSetting(request, c, responder)
 		}
 		switch request.Subcommand {
 		case "remove":
@@ -86,7 +94,7 @@ func (router *Router) changeWatch(ctx context.Context, request CommandRequest, r
 			err = router.repository.UpdateWatchRule(ctx, rule)
 		}
 		if err != nil {
-			return responder.CreateMessage(errorMessage("The watch rule could not be changed."))
+			return responder.CreateMessage(watchWriteError(err))
 		}
 		router.requestRuleReload()
 		return responder.CreateMessage(infoMessage("Watch rule updated", fmt.Sprintf("Rule %d was %s.", id, request.Subcommand)))
@@ -104,24 +112,17 @@ func (router *Router) handleAlerts(request CommandRequest, responder Interaction
 		return responder.CreateMessage(errorMessage("Alert configuration is temporarily unavailable."))
 	}
 	if request.Subcommand == "configure" {
-		if !(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator") {
-			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required to configure alerts."))
+		minutes, set := request.Ints["cooldown-minutes"]
+		if !set {
+			minutes = 15
 		}
-		cooldown := time.Duration(request.Ints["cooldown-minutes"]) * time.Minute
-		if cooldown == 0 {
-			cooldown = 15 * time.Minute
-		}
-		value := storage.AlertConfig{GuildID: request.GuildID, Category: request.Strings["category"], Enabled: request.Bools["enabled"], Cooldown: cooldown, Destination: request.IDs["destination"]}
-		if err := router.repository.UpsertAlertConfig(ctx, value); err != nil {
-			return responder.CreateMessage(errorMessage("Alert configuration could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Alerts configured", fmt.Sprintf("%s alerts enabled: %t.", value.Category, value.Enabled)))
-	}
-	if _, err := router.repository.AlertConfigs(ctx, request.GuildID); err != nil {
-		return responder.CreateMessage(errorMessage("Alert configuration could not be loaded."))
+		return router.saveSetting(request, ControlChange{Kind: "alert", Category: request.Strings["category"], Enabled: request.Bools["enabled"], Cooldown: minutes, ChannelID: decimal(request.IDs["destination"])}, responder)
 	}
 	if !(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator") {
 		return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required to view alert settings."))
+	}
+	if _, err := router.repository.AlertConfigs(ctx, request.GuildID); err != nil {
+		return responder.CreateMessage(errorMessage("Alert configuration could not be loaded."))
 	}
 	session, err := router.newStoredListSession(request, viewAlertConfigsList)
 	if err != nil {
@@ -163,14 +164,7 @@ func (router *Router) handleReports(request CommandRequest, responder Interactio
 		}
 		return responder.CreateMessage(render.SafeMessage(render.ReportWithUnits(summary, router.effectiveUnits(request.GuildID, request.UserID)), false))
 	case "schedule":
-		if !(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator") {
-			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required to schedule reports."))
-		}
-		value, err := router.repository.UpsertReportSchedule(ctx, storage.ReportSchedule{GuildID: request.GuildID, Cadence: request.Strings["cadence"], Destination: request.IDs["destination"], Enabled: true, LastRun: router.now().UTC()})
-		if err != nil {
-			return responder.CreateMessage(errorMessage("The report schedule could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Report scheduled", fmt.Sprintf("Schedule %d runs %s.", value.ID, value.Cadence)))
+		return router.saveSetting(request, ControlChange{Kind: "schedule", Cadence: request.Strings["cadence"], ChannelID: decimal(request.IDs["destination"])}, responder)
 	case "list":
 		if !(request.Administrator || request.ManageGuild) || !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "operator") {
 			return responder.CreateMessage(errorMessage("An Operator or Admin role plus Manage Server permission is required to view report schedules."))
@@ -209,78 +203,40 @@ func (router *Router) handleSettings(request CommandRequest, responder Interacti
 		if (request.Subcommand == "bind" || request.Subcommand == "remove") && !request.Administrator && !request.Permissions.Has(disgocord.PermissionManageRoles) {
 			return responder.CreateMessage(errorMessage("Manage Roles permission is additionally required to change SkyFeed role bindings."))
 		}
-		return router.handleRoleSettings(ctx, request, responder)
-	}
-	if request.Subcommand == "channels" {
-		purpose, channel := request.Strings["purpose"], request.IDs["channel"]
-		if channel == 0 {
-			return responder.CreateMessage(errorMessage("Select a valid destination channel."))
+		switch request.Subcommand {
+		case "list":
+			return router.roleList(ctx, request, responder)
+		case "bind", "remove":
+			role := decimal(request.IDs["role"])
+			if request.Subcommand == "bind" && role == "" {
+				return responder.CreateMessage(errorMessage("Select a valid role."))
+			}
+			if request.Subcommand == "remove" {
+				role = ""
+			}
+			return router.saveSetting(request, ControlChange{Kind: "role", Tier: request.Strings["tier"], RoleID: role}, responder)
+		default:
+			return responder.CreateMessage(errorMessage("Choose a roles subcommand."))
 		}
-		if err := router.repository.UpsertChannelBinding(ctx, storage.ChannelBinding{GuildID: request.GuildID, Purpose: purpose, ChannelID: channel}); err != nil {
-			return responder.CreateMessage(errorMessage("The channel binding could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Channel configured", fmt.Sprintf("%s now uses channel %d.", purpose, channel)))
-	}
-	if request.Subcommand == "test" {
-		if router.testSend == nil {
-			return responder.CreateMessage(errorMessage("Outbound delivery is not ready."))
-		}
-		if err := router.testSend(ctx, request.GuildID, request.Strings["purpose"]); err != nil {
-			return responder.CreateMessage(errorMessage("The destination test could not be queued."))
-		}
-		return responder.CreateMessage(infoMessage("Destination test queued", "The outbound scheduler accepted the test with mentions disabled."))
-	}
-	return router.handleOpsSettings(ctx, request, responder)
-}
-
-func (router *Router) handleOpsSettings(ctx context.Context, request CommandRequest, responder InteractionResponder) error {
-	settings, err := router.repository.GuildSettings(ctx, request.GuildID)
-	if err != nil {
-		return responder.CreateMessage(errorMessage("Server settings are temporarily unavailable."))
 	}
 	switch request.Subcommand {
+	case "layout":
+		return router.saveSetting(request, ControlChange{Kind: "layout", Value: request.Strings["style"]}, responder)
+	case "clear-channel":
+		return router.saveSetting(request, ControlChange{Kind: "channel", Purpose: request.Strings["purpose"]}, responder)
+	case "channels":
+		if request.IDs["channel"] == 0 {
+			return responder.CreateMessage(errorMessage("Select a Discord channel. Use /settings clear-channel to remove a binding."))
+		}
+		return router.saveSetting(request, ControlChange{Kind: "channel", Purpose: request.Strings["purpose"], ChannelID: decimal(request.IDs["channel"])}, responder)
+	case "test":
+		return router.saveSetting(request, ControlChange{Kind: "test", Purpose: request.Strings["purpose"]}, responder)
 	case "units":
-		units, ok := domain.ParseUnitSystem(request.Strings["system"])
-		if !ok {
-			return responder.CreateMessage(errorMessage("Choose imperial, aviation, or metric units."))
-		}
-		settings.Units = string(units)
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("The server unit default could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Server units updated", fmt.Sprintf("SkyFeed now defaults to %s units. Personal preferences still take priority.", units)))
-	case "pause-alerts":
-		settings.AlertsPaused = true
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("Alert pause could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Alerts paused", "Non-emergency alert delivery is paused until `/settings resume-alerts`."))
-	case "resume-alerts":
-		settings.AlertsPaused = false
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("Alert resume could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Alerts resumed", "Alert delivery is active again."))
-	case "mute-squawk":
-		code := strings.TrimSpace(request.Strings["code"])
-		if !squawkPattern.MatchString(code) {
-			return responder.CreateMessage(errorMessage("Squawk codes must be exactly four octal digits (0–7)."))
-		}
-		settings.MutedSquawks = joinMutedSquawk(settings.MutedSquawks, code)
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("Muted squawk could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Squawk muted", fmt.Sprintf("Alerts for squawk `%s` are muted.", code)))
-	case "unmute-squawk":
-		code := strings.TrimSpace(request.Strings["code"])
-		if !squawkPattern.MatchString(code) {
-			return responder.CreateMessage(errorMessage("Squawk codes must be exactly four octal digits (0–7)."))
-		}
-		settings.MutedSquawks = removeMutedSquawk(settings.MutedSquawks, code)
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("Muted squawk could not be updated."))
-		}
-		return responder.CreateMessage(infoMessage("Squawk unmuted", fmt.Sprintf("Alerts for squawk `%s` are active again.", code)))
+		return router.saveSetting(request, ControlChange{Kind: "units", Value: request.Strings["system"]}, responder)
+	case "pause-alerts", "resume-alerts":
+		return router.saveSetting(request, ControlChange{Kind: "pause", Enabled: request.Subcommand == "pause-alerts"}, responder)
+	case "mute-squawk", "unmute-squawk":
+		return router.saveSetting(request, ControlChange{Kind: "mutes"}, responder)
 	case "recreate-dashboard":
 		if router.dashboardReset == nil {
 			return responder.CreateMessage(errorMessage("Dashboard recreation is not ready."))
@@ -343,69 +299,20 @@ func mutedSquawkSet(raw string) map[string]struct{} {
 	return result
 }
 
-func (router *Router) handleRoleSettings(ctx context.Context, request CommandRequest, responder InteractionResponder) error {
-	tier := request.Strings["tier"]
-	switch request.Subcommand {
-	case "bind":
-		if tierRank(tier) == 0 {
-			return responder.CreateMessage(errorMessage("Choose Operator, Moderator, or Admin."))
-		}
-		roleID := request.IDs["role"]
-		if roleID == 0 || roleID == request.GuildID {
-			return responder.CreateMessage(errorMessage("Select an existing non-everyone Discord role."))
-		}
-		if err := router.repository.UpsertRoleBinding(ctx, storage.RoleBinding{GuildID: request.GuildID, Tier: tier, RoleID: roleID}); err != nil {
-			return responder.CreateMessage(errorMessage("The role binding could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Role bound", fmt.Sprintf("The existing role `%d` now grants the %s tier. SkyFeed did not create or modify the role.", roleID, tier)))
-	case "remove":
-		if tierRank(tier) == 0 {
-			return responder.CreateMessage(errorMessage("Choose Operator, Moderator, or Admin."))
-		}
-		if err := router.repository.DeleteRoleBinding(ctx, request.GuildID, tier); err != nil {
-			return responder.CreateMessage(errorMessage("That role binding does not exist or could not be removed."))
-		}
-		return responder.CreateMessage(infoMessage("Role binding removed", fmt.Sprintf("The %s tier no longer has a bound role.", tier)))
-	case "list":
-		bindings, err := router.repository.RoleBindings(ctx, request.GuildID)
-		if err != nil {
-			return responder.CreateMessage(errorMessage("Role bindings could not be loaded."))
-		}
-		sections := make([]render.FactGroup, 0, len(bindings)+1)
-		if len(bindings) == 0 {
-			sections = append(sections, render.FactGroup{Title: "⚪ No role bindings", Lines: []string{"A Discord Administrator can bind the first Admin role."}})
-		}
-		for _, binding := range bindings {
-			sections = append(sections, render.FactGroup{Title: strings.ToUpper(binding.Tier), Lines: []string{fmt.Sprintf("**Discord role** `%d`", binding.RoleID)}})
-		}
-		embed := render.Card(render.CardModel{View: "Role access", Status: "🔐 **SERVER ACCESS**", Purpose: "Viewer access is automatic. Privileged actions also require the matching native Discord permission.", Color: render.Scope, Timestamp: router.now(), Sections: sections})
-		return responder.CreateMessage(render.SafeMessage(embed, true))
-	default:
-		return responder.CreateMessage(errorMessage("Choose a roles subcommand."))
-	}
-}
-
 func (router *Router) autocompleteRules(request AutocompleteRequest, responder InteractionResponder) error {
 	if router.repository == nil {
 		return responder.Autocomplete(nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	rules, err := router.repository.WatchRules(ctx, request.GuildID, request.UserID, 100)
+	rules, _, err := router.repository.VisibleWatchPage(ctx, request.GuildID, request.UserID, storage.WatchFilter{Search: request.Query, Size: 25})
 	if err != nil {
 		return responder.Autocomplete(nil)
 	}
-	query := strings.ToUpper(strings.TrimSpace(request.Query))
 	choices := make([]disgocord.AutocompleteChoice, 0, min(25, len(rules)))
 	for _, rule := range rules {
 		label := fmt.Sprintf("#%d • %s • %s", rule.ID, rule.Type, rule.Value)
-		if query != "" && !strings.Contains(strings.ToUpper(label), query) {
-			continue
-		}
 		choices = append(choices, disgocord.AutocompleteChoiceString{Name: render.Truncate(label, 100), Value: strconv.FormatInt(rule.ID, 10)})
-		if len(choices) == 25 {
-			break
-		}
 	}
 	return responder.Autocomplete(choices)
 }
