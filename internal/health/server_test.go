@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -146,5 +147,44 @@ func assertStatus(t *testing.T, handler http.Handler, path string, want int) {
 	}
 	if contentType := response.Header().Get("Content-Type"); contentType != "application/json" {
 		t.Fatalf("%s content type = %q", path, contentType)
+	}
+}
+
+func TestStatusIsReadOnlyAndAllowlisted(t *testing.T) {
+	now := time.Now().UTC()
+	state := NewState(now)
+	state.SetComponent("secret component", "degraded", "private token and URL")
+	state.SetPrivacyDisclosure(privacy.Disclosure{PublicAirportCode: "HIDE"})
+	state.SetSource("private provider", time.Time{})
+	state.SetDiscordStatusProvider(func() DiscordStatus {
+		return DiscordStatus{Gateway: "secret", QueueDepth: 3, Alerts: AlertStatus{Delivered: 9}}
+	})
+	handler := NewServer("127.0.0.1:0", state, slog.Default()).Handler()
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest("GET", "/api/v1/status", nil))
+	if res.Code != 200 || res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("status metadata: %v", res)
+	}
+	body := res.Body.String()
+	for _, word := range []string{"secret", "private", "HIDE", "components", "privacy", "127.0.0.1"} {
+		if strings.Contains(body, word) {
+			t.Fatalf("leaked %q", word)
+		}
+	}
+	var report StatusV1
+	if err := json.Unmarshal(res.Body.Bytes(), &report); err != nil || report.APIVersion != 1 || report.Ready || report.Status != "not_ready" || report.Source.AgeSeconds != nil || report.Discord.Alerts.Delivered != 9 || report.Discord.Alerts.LastDeliveryAt != nil || report.Discord.LastHeartbeatAt != nil {
+		t.Fatalf("invalid status %v %s", err, body)
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest("POST", "/api/v1/status", nil))
+	if res.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("write method: %d", res.Code)
+	}
+	state.SetSource("readsb", now)
+	for _, delta := range []int64{-1, 0, 13} {
+		src := state.Status(now.Add(time.Duration(delta) * time.Second)).Source
+		if src.Provider != "readsb" || src.AgeSeconds == nil || *src.AgeSeconds != max(delta, 0) {
+			t.Fatalf("age at %d: %+v", delta, src)
+		}
 	}
 }

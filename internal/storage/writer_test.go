@@ -105,7 +105,7 @@ func TestWriterRetriesSameBatchAndCoalescesRollups(t *testing.T) {
 	writer.rollupFlush = 5 * time.Millisecond
 	now := time.Unix(1_700_000_000, 0).UTC()
 	for index := 0; index < 3; index++ {
-		if err := writer.Enqueue(WriteEvent{Kind: WriteReportRollup, Rollup: ReportRollup{GuildID: 1, BucketStart: now, AircraftObservations: 2, EmergencyEvents: int64(index % 2), PeakTracked: int64(index + 1)}}); err != nil {
+		if err := writer.Enqueue(WriteEvent{Kind: WriteReportRollup, Rollup: ReportRollup{GuildID: 1, BucketStart: now, SampleMinutes: 1 << index, AircraftObservations: 2, EmergencyEvents: int64(index % 2), PeakTracked: int64(index + 1)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,7 +126,7 @@ func TestWriterRetriesSameBatchAndCoalescesRollups(t *testing.T) {
 		t.Fatalf("batches = %#v", sink.batches)
 	}
 	rollup := sink.batches[0][0].Rollup
-	if rollup.AircraftObservations != 6 || rollup.EmergencyEvents != 1 || rollup.PeakTracked != 3 {
+	if rollup.SampleMinutes != 7 || rollup.AircraftObservations != 6 || rollup.EmergencyEvents != 1 || rollup.PeakTracked != 3 {
 		t.Fatalf("rollup = %+v", rollup)
 	}
 	if stats := writer.Stats(); stats.Failed != 2 || stats.Coalesced != 2 {

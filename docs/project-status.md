@@ -5,10 +5,27 @@ title: Project status
 
 # Project status
 
-SkyFeed `v0.1.1` is the current public preview. The application is usable for a
-local receiver today, but the preview label is intentional: long-running ARM64
-validation and the first production community-agent deployment remain before a
-stable release.
+[v0.2.0](releases/v0.2.0.md) is a public preview. A stable
+release still requires validation on the deployment host and in a real guild.
+
+## New in v0.2.0
+
+Local readsb metadata can select the nearest scheduled airport. The shared
+boards open private flight views. Try `/radar`, `/airport`, `/traffic` and
+`/help` in the [local card preview](../README.md#discord-interface) with
+`make preview` before registering the new command schema.
+
+All [eight roadmap items](roadmap.md) are implemented. Members can preview a
+watch, set quiet hours, save a private dashboard and inspect feeder handoffs.
+Administrators can review delivery history, and operators can compare
+completed traffic periods. The CLI adds `doctor` and `backup verify`.
+
+This preview uses Discord command schema 22 and SQLite schema 19.
+It includes [opt-in station administration](administration.md), shared
+settings validation, a read-only health API and an optional local assistant.
+Production writes remain off until a test-server pilot and explicit opt-in.
+Back up the database and use the [release checklist](release-readiness.md)
+before upgrading.
 
 ## Available in the preview
 
@@ -16,12 +33,12 @@ stable release.
   immutable last-known-good snapshots and independent source health.
 - Native Discord commands, autocomplete, mobile-first cards, pagination,
   weather, inferred airport movement, memory-only tracks, dashboard updates,
-  reports, and privacy-aware help.
+  reports, live flight leaders, personal display units, and privacy-aware help.
 - Exact and best-effort watch rules, emergency squawk handling, cooldowns,
   hysteresis, feeder-health recovery, and separate alert priorities.
 - Existing-role access tiers and moderation with Discord permission and role
-  hierarchy enforcement, private confirmation, durable cases, and bounded log
-  retries.
+  hierarchy enforcement, private confirmation, audited message deletion, durable cases,
+  and bounded log retries.
 - SQLite WAL persistence with forward-only migrations, coalesced report writes,
   backup/restore commands, and no one-second raw snapshot retention.
 - Optional ADSBDB, adsb.lol, airplanes.live, AviationWeather.gov, and
@@ -46,7 +63,7 @@ stable release.
 
 - Complete the 24-hour soak and 15-minute CPU/RSS measurement on the intended
   ARM64 host.
-- Run the x86_64 NixOS VM service test on an x86_64 Linux builder.
+- Keep the x86_64 NixOS VM service test passing in CI.
 - Rehearse upgrade, rollback, backup/restore, token rotation, and disaster
   recovery using the published image.
 - Exercise a community feeder over the selected private mesh or authenticated
@@ -54,4 +71,4 @@ stable release.
 - Complete desktop and mobile acceptance in a development guild.
 
 See [performance.md](performance.md) for current measurements and
-[roadmap.md](roadmap.md) for planned validation.
+[release readiness](release-readiness.md) for verified results and open checks.

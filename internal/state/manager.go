@@ -13,6 +13,9 @@ import (
 
 const DefaultAggregateInterval = 250 * time.Millisecond
 
+// Allow two missed polls even at the agent's slowest supported cadence.
+const agentDeliveryTimeout = 2 * time.Minute
+
 type SnapshotReader interface {
 	Current() *domain.Snapshot
 	Aggregate() *domain.Snapshot
@@ -22,6 +25,7 @@ type SnapshotReader interface {
 
 type feederEntry struct {
 	descriptor domain.FeederDescriptor
+	delivery   deliveryMeter
 	snapshot   atomic.Pointer[domain.Snapshot]
 }
 
@@ -30,6 +34,7 @@ type feederEntry struct {
 type FeederManager struct {
 	mu                sync.RWMutex
 	feeders           map[domain.FeederID]*feederEntry
+	localAirport      *domain.Airport
 	current           atomic.Pointer[domain.Snapshot]
 	dirty             chan struct{}
 	interval          time.Duration
@@ -89,7 +94,14 @@ func (manager *FeederManager) Register(descriptor domain.FeederDescriptor) error
 		entry = &feederEntry{}
 		manager.feeders[id] = entry
 	}
+	if id == domain.FeederLocal && manager.localAirport != nil {
+		applyLocalAirport(&descriptor, *manager.localAirport)
+	}
 	entry.descriptor = descriptor
+	if !descriptor.Enabled {
+		entry.snapshot.Store(nil)
+		entry.delivery = deliveryMeter{}
+	}
 	manager.mu.Unlock()
 	manager.markDirty()
 	return nil
@@ -114,14 +126,21 @@ func (manager *FeederManager) Publish(id domain.FeederID, snapshot *domain.Snaps
 	}
 	manager.mu.RLock()
 	entry := manager.feeders[id]
-	manager.mu.RUnlock()
 	if entry == nil || !entry.descriptor.Enabled {
+		manager.mu.RUnlock()
 		return false
 	}
 	next := *snapshot
+	now := manager.now().UTC()
+	if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+		// Use the central receipt clock, independently of the agent clock.
+		next.PublishedAt = now
+	}
 	next.FeederID = id
 	next.Feeders = nil
+	entry.delivery.observe(&next, now)
 	entry.snapshot.Store(&next)
+	manager.mu.RUnlock()
 	manager.markDirty()
 	if manager.observer != nil {
 		manager.observer(id, &next)
@@ -153,26 +172,48 @@ func (manager *FeederManager) Feeder(id domain.FeederID) (*domain.Snapshot, bool
 		return manager.Aggregate(), true
 	}
 	manager.mu.RLock()
+	defer manager.mu.RUnlock()
 	entry := manager.feeders[id]
-	manager.mu.RUnlock()
 	if entry == nil {
 		return nil, false
 	}
-	snapshot := entry.snapshot.Load()
+	snapshot, _ := entry.view(manager.now())
 	return snapshot, snapshot != nil
+}
+
+// view is called under the registry read lock. Retain last contact for diagnostics
+// while removing silent agents from both scoped and aggregate live views.
+func (entry *feederEntry) view(now time.Time) (*domain.Snapshot, domain.FeederSummary) {
+	summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
+	if !entry.descriptor.Enabled {
+		summary.Health = domain.HealthDisabled
+		return nil, summary
+	}
+	snapshot := entry.snapshot.Load()
+	if snapshot == nil {
+		return nil, summary
+	}
+	summary.LastPublished = snapshot.PublishedAt
+	summary.Health = snapshot.Health.Aircraft.Status
+	if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+		if now.Sub(snapshot.PublishedAt) >= agentDeliveryTimeout {
+			summary.Health = domain.HealthOffline
+		}
+		if summary.Health == domain.HealthOffline || summary.Health == domain.HealthStale {
+			return nil, summary
+		}
+	}
+	summary.Aircraft = len(snapshot.Aircraft)
+	return snapshot, summary
 }
 
 func (manager *FeederManager) ListFeeders() []domain.FeederSummary {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
+	now := manager.now()
 	result := make([]domain.FeederSummary, 0, len(manager.feeders))
 	for _, entry := range manager.feeders {
-		summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
-		if snapshot := entry.snapshot.Load(); snapshot != nil {
-			summary.Health = snapshot.Health.Aircraft.Status
-			summary.LastPublished = snapshot.PublishedAt
-			summary.Aircraft = len(snapshot.Aircraft)
-		}
+		_, summary := entry.view(now)
 		result = append(result, summary)
 	}
 	slices.SortFunc(result, func(left, right domain.FeederSummary) int {
@@ -204,8 +245,12 @@ func (manager *FeederManager) Run(ctx context.Context) error {
 				timer.Reset(manager.interval)
 			}
 		case <-timer.C:
-			manager.Rebuild()
+			_, expiry := manager.rebuild()
 			pending = false
+			// Even if every producer stops, expire the next silent feeder.
+			if !expiry.IsZero() {
+				timer.Reset(max(manager.interval, expiry.Sub(manager.now())))
+			}
 		}
 	}
 }
@@ -213,6 +258,11 @@ func (manager *FeederManager) Run(ctx context.Context) error {
 // Rebuild is public for deterministic startup and benchmark tests. Normal
 // ingestion uses Run, which coalesces bursts to at most four builds per second.
 func (manager *FeederManager) Rebuild() *domain.Snapshot {
+	snapshot, _ := manager.rebuild()
+	return snapshot
+}
+
+func (manager *FeederManager) rebuild() (*domain.Snapshot, time.Time) {
 	type aggregateInput struct {
 		descriptor domain.FeederDescriptor
 		snapshot   *domain.Snapshot
@@ -221,16 +271,18 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	inputs := make([]aggregateInput, 0, len(manager.feeders))
 	feeders := make([]domain.FeederSummary, 0, len(manager.feeders))
 	totalObservations := 0
+	now := manager.now().UTC()
+	var expiry time.Time
 	for _, entry := range manager.feeders {
-		snapshot := entry.snapshot.Load()
-		summary := domain.FeederSummary{FeederDescriptor: entry.descriptor, Health: domain.HealthUnknown}
-		if snapshot != nil {
-			summary.Health = snapshot.Health.Aircraft.Status
-			summary.LastPublished = snapshot.PublishedAt
-			summary.Aircraft = len(snapshot.Aircraft)
-		}
+		snapshot, summary := entry.view(now)
 		feeders = append(feeders, summary)
-		if entry.descriptor.Enabled && snapshot != nil {
+		if snapshot != nil {
+			if entry.descriptor.SourceKind == domain.FeederSourceAgent {
+				deadline := snapshot.PublishedAt.Add(agentDeliveryTimeout)
+				if expiry.IsZero() || deadline.Before(expiry) {
+					expiry = deadline
+				}
+			}
 			inputs = append(inputs, aggregateInput{descriptor: entry.descriptor, snapshot: snapshot})
 			totalObservations += len(snapshot.Aircraft)
 		}
@@ -342,7 +394,18 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	for index, icao := range keys {
 		value := chosen[icao]
 		item := value.snapshot.Aircraft[value.aircraftIndex]
-		if !domain.EmergencyActive(item) && value.emergencySnapshot != nil {
+		// Seen ages are relative to their source sample. A newer update from
+		// another station must not make old tracks look fresh on the map.
+		if from := value.snapshot.FetchedAt; from.Before(fetchedAt) {
+			item.Seen = fetchedAt.Sub(from.Add(-max(0, item.Seen)))
+			if item.HasPosition {
+				item.SeenPosition = fetchedAt.Sub(from.Add(-max(0, item.SeenPosition)))
+			}
+		}
+		// A fresh ordinary observation must not renew an old alert from
+		// another station. A recent conflicting emergency still wins.
+		if !domain.EmergencyActive(item) && value.emergencySnapshot != nil &&
+			value.emergencyAt >= fetchedAt.Add(-domain.LiveObservationMaxAge).UnixNano() {
 			emergency := value.emergencySnapshot.Aircraft[value.emergencyIndex]
 			item.Emergency = emergency.Emergency
 			item.Squawk = emergency.Squawk
@@ -365,7 +428,6 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	})
 	stats.TrackedAircraft = len(aircraft)
 	stats.FetchedAt = fetchedAt
-	now := manager.now().UTC()
 	next := &domain.Snapshot{
 		FeederID: domain.FeederAll, Feeders: feeders, Sequence: manager.sequence.Add(1), ActiveProvider: domain.ProviderUnknown,
 		Capabilities: capabilities, SourceGeneratedAt: generatedAt, FetchedAt: fetchedAt, PublishedAt: now,
@@ -376,7 +438,7 @@ func (manager *FeederManager) Rebuild() *domain.Snapshot {
 	if manager.aggregateObserver != nil {
 		manager.aggregateObserver(next)
 	}
-	return next
+	return next, expiry
 }
 
 func betterObservationAt(candidate domain.Aircraft, candidateAt int64, current domain.Aircraft, currentAt int64) bool {
@@ -427,6 +489,11 @@ func aggregateHealth(snapshots []*domain.Snapshot) domain.Health {
 			result.Stats.Status = domain.HealthDegraded
 		}
 	}
+	// In a single-station installation, an offline source is an outage,
+	// not a partial reduction in coverage.
+	if len(snapshots) == 1 {
+		result.Aircraft.Status = snapshots[0].Health.Aircraft.Status
+	}
 	return result
 }
 
@@ -435,4 +502,24 @@ func later(left, right time.Time) time.Time {
 		return right
 	}
 	return left
+}
+
+// SetLocalAirport overlays the public catalog record on the in-memory local
+// descriptor. Re-registering an administrator's edited label preserves it.
+func (manager *FeederManager) SetLocalAirport(airport domain.Airport) domain.FeederDescriptor {
+	manager.mu.Lock()
+	manager.localAirport = &airport
+	var current domain.FeederDescriptor
+	if entry := manager.feeders[domain.FeederLocal]; entry != nil {
+		applyLocalAirport(&entry.descriptor, airport)
+		current = entry.descriptor
+	}
+	manager.mu.Unlock()
+	manager.markDirty()
+	return current
+}
+
+func applyLocalAirport(d *domain.FeederDescriptor, airport domain.Airport) {
+	d.AirportICAO, d.PublicArea, d.WeatherStationICAO = airport.ICAO, airport.ICAO, ""
+	d.Latitude, d.Longitude, d.HasCenter = airport.Latitude, airport.Longitude, airport.HasPosition
 }

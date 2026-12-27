@@ -18,6 +18,8 @@ func TestAuditCommandRequiresAdminAndIsEphemeral(t *testing.T) {
 	defer repository.Close()
 	router := NewRouter(snapshotStub{testSnapshot(time.Now())}, NewSessionManager(100, 10, time.Minute), 42, time.Now())
 	router.SetRepository(repository)
+	testControl(t, router, repository)
+	rolePrompt := &responseRecorder{}
 	state := health.NewState(time.Now())
 	state.SetReady(true)
 	state.SetComponent("discord", "healthy", "Gateway ready")
@@ -35,9 +37,10 @@ func TestAuditCommandRequiresAdminAndIsEphemeral(t *testing.T) {
 		Name: "settings", Group: "roles", Subcommand: "bind", UserID: 7, GuildID: 42, ChannelID: 9,
 		ManageGuild: true, Administrator: true,
 		Strings: map[string]string{"tier": "admin"}, IDs: map[string]uint64{"role": 88},
-	}, &responseRecorder{}); err != nil {
+	}, rolePrompt); err != nil {
 		t.Fatal(err)
 	}
+	approveInteraction(t, router, 7, rolePrompt)
 	allowed := &responseRecorder{}
 	if err := router.HandleCommand(CommandRequest{
 		Name: "audit", UserID: 7, GuildID: 42, ChannelID: 9,

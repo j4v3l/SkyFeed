@@ -25,6 +25,7 @@ const (
 )
 
 type WatchRule struct {
+	QuietHours           QuietHours
 	ID                   int64
 	GuildID              uint64
 	FeederScope          FeederID
@@ -82,6 +83,7 @@ type Alert struct {
 	UserID               uint64
 	AircraftICAO         string
 	Callsign             string
+	Squawk               string
 	ConditionFingerprint string
 	Type                 RuleType
 	Priority             AlertPriority

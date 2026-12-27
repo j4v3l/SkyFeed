@@ -173,21 +173,19 @@ func (router *Router) prepareMessageDeletion(session Session, reason, input stri
 }
 
 func (router *Router) handleDeleteMessageComponent(request ComponentRequest, responder InteractionResponder, session Session, action string) error {
-	if action == "delete-cancel" {
-		router.sessions.Delete(session.ID)
-		return responder.UpdateMessage(messageUpdate(infoMessage("Deletion cancelled", "No Discord message was deleted and no moderation case was created.")).ClearComponents())
-	}
-	if action != "delete-confirm" {
+	validConfirm := action == "delete-confirm" && session.Reason != "" && session.TargetMessageID != 0
+	if (!validConfirm && action != "delete-cancel") || !router.sessions.consume(session) {
 		return responder.CreateMessage(errorMessage("This deletion control is invalid or expired."))
+	}
+	if action == "delete-cancel" {
+		return responder.UpdateMessage(messageUpdate(infoMessage("Deletion cancelled", "No Discord message was deleted and no moderation case was created.")).ClearComponents())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "admin") {
 		cancel()
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage("Your SkyFeed Admin authorization changed before confirmation.")).ClearComponents())
 	}
 	cancel()
-	router.sessions.Delete(session.ID)
 	return router.executeMessageDeletion(session, responder)
 }
 
@@ -250,7 +248,7 @@ func messageLookupError(err error) string {
 	case errors.Is(err, ErrMessageNotFound):
 		return "That message could not be found. Choose its channel or paste the full Discord message link."
 	case errors.Is(err, ErrMessageAccess), errors.Is(err, ErrModerationPermission):
-		return "The admin or SkyFeed bot lacks Manage Messages access in the target channel."
+		return "Both the admin and SkyFeed need access to read and manage messages in the target channel or thread."
 	case errors.Is(err, ErrMessageSearchTooLarge):
 		return "The server has too many searchable channels for an ID-only lookup. Paste the message link or choose its channel."
 	case errors.Is(err, ErrMessageInvalidTarget):

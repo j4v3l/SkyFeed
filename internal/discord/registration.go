@@ -20,8 +20,8 @@ type RegistrationStats struct {
 	Ignored int
 }
 
-func SyncGuildCommands(ctx context.Context, api rest.Applications, applicationID, guildID snowflake.ID) (RegistrationStats, error) {
-	return syncCommands(commandAPI{
+func SyncGuildCommands(ctx context.Context, api rest.Applications, applicationID, guildID snowflake.ID, desired []disgocord.ApplicationCommandCreate) (RegistrationStats, error) {
+	return syncCommandSet(commandAPI{
 		scope: "guild",
 		list: func() ([]disgocord.ApplicationCommand, error) {
 			return api.GetGuildCommands(applicationID, guildID, false, rest.WithCtx(ctx))
@@ -35,11 +35,26 @@ func SyncGuildCommands(ctx context.Context, api rest.Applications, applicationID
 		delete: func(id snowflake.ID) error {
 			return api.DeleteGuildCommand(applicationID, guildID, id, rest.WithCtx(ctx))
 		},
-	})
+	}, desired)
 }
 
-func SyncGlobalCommands(ctx context.Context, api rest.Applications, applicationID snowflake.ID) (RegistrationStats, error) {
-	return syncCommands(commandAPI{
+// Discord only stores contexts and installation types on global commands.
+// Project a copy for guild registration so omitted fields don't cause a PATCH
+// for every command on every reconnect or service restart.
+func guildCommand(command disgocord.ApplicationCommandCreate) disgocord.ApplicationCommandCreate {
+	switch c := command.(type) {
+	case disgocord.SlashCommandCreate:
+		c.IntegrationTypes, c.Contexts = nil, nil
+		return c
+	case disgocord.MessageCommandCreate:
+		c.IntegrationTypes, c.Contexts = nil, nil
+		return c
+	}
+	return command
+}
+
+func SyncGlobalCommands(ctx context.Context, api rest.Applications, applicationID snowflake.ID, desired []disgocord.ApplicationCommandCreate) (RegistrationStats, error) {
+	return syncCommandSet(commandAPI{
 		scope: "global",
 		list: func() ([]disgocord.ApplicationCommand, error) {
 			return api.GetGlobalCommands(applicationID, false, rest.WithCtx(ctx))
@@ -53,7 +68,7 @@ func SyncGlobalCommands(ctx context.Context, api rest.Applications, applicationI
 		delete: func(id snowflake.ID) error {
 			return api.DeleteGlobalCommand(applicationID, id, rest.WithCtx(ctx))
 		},
-	})
+	}, desired)
 }
 
 func PurgeOwnedGuildCommands(ctx context.Context, api rest.Applications, applicationID, guildID snowflake.ID) (RegistrationStats, error) {
@@ -83,10 +98,6 @@ type commandAPI struct {
 	delete func(snowflake.ID) error
 }
 
-func syncCommands(api commandAPI) (RegistrationStats, error) {
-	return syncCommandSet(api, DesiredCommands())
-}
-
 func syncCommandSet(api commandAPI, desired []disgocord.ApplicationCommandCreate) (RegistrationStats, error) {
 	if err := validateDesiredCommands(desired); err != nil {
 		return RegistrationStats{}, err
@@ -97,6 +108,9 @@ func syncCommandSet(api commandAPI, desired []disgocord.ApplicationCommandCreate
 	}
 	byName := make(map[string]disgocord.ApplicationCommandCreate, len(desired))
 	for _, command := range desired {
+		if api.scope == "guild" {
+			command = guildCommand(command)
+		}
 		byName[command.CommandName()] = command
 	}
 
@@ -143,7 +157,7 @@ func syncCommandSet(api commandAPI, desired []disgocord.ApplicationCommandCreate
 		if _, exists := seen[command.CommandName()]; exists {
 			continue
 		}
-		if _, err := api.create(command); err != nil {
+		if _, err := api.create(byName[command.CommandName()]); err != nil {
 			return stats, fmt.Errorf("create command %q: %w", command.CommandName(), err)
 		}
 		stats.Created++

@@ -4,6 +4,7 @@ package privacy
 // and Discord presentation. It intentionally has no coordinate, URL, host, or
 // identifier fields.
 type Disclosure struct {
+	AutomaticAirport  bool          `json:"automatic_airport,omitempty"`
 	Providers         []string      `json:"providers"`
 	PublicAirportCode string        `json:"public_airport_code"`
 	RadiusNM          int           `json:"radius_nm"`
@@ -32,5 +33,7 @@ func NewDisclosure(providers []string, publicAirportCode string, radiusNM int, r
 }
 
 func (disclosure Disclosure) Clone() Disclosure {
-	return NewDisclosure(disclosure.Providers, disclosure.PublicAirportCode, disclosure.RadiusNM, disclosure.Retention, disclosure.Attribution)
+	copy := NewDisclosure(disclosure.Providers, disclosure.PublicAirportCode, disclosure.RadiusNM, disclosure.Retention, disclosure.Attribution)
+	copy.AutomaticAirport = disclosure.AutomaticAirport
+	return copy
 }

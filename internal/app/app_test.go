@@ -11,6 +11,9 @@ import (
 
 	"github.com/j4v3l/SkyFeed/internal/config"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/health"
+	"github.com/j4v3l/SkyFeed/internal/state"
+	"github.com/j4v3l/SkyFeed/internal/telemetry"
 )
 
 func TestRunStopsAfterCancellation(t *testing.T) {
@@ -159,7 +162,7 @@ func TestPrivacyDisclosureNamesTransientTracksAndProviderSpecificRetention(t *te
 	for _, value := range disclosure.Retention {
 		wording += value.Category + ": " + value.Period + "\n"
 	}
-	for _, expected := range []string{"track points expire after 15 minutes", "route values are never stored in SQLite", "source-labeled catalog"} {
+	for _, expected := range []string{"track points expire after 15 minutes", "Feeder handoffs", "sample coverage", "dashboard filters", "quiet hours", "route values are never stored in SQLite", "source-labeled catalog"} {
 		if !strings.Contains(wording, expected) {
 			t.Fatalf("retention wording %q missing %q", wording, expected)
 		}
@@ -206,5 +209,55 @@ func TestConfigureSourcesKeepsReadsbMetadataAndOrderedAircraftFallback(t *testin
 		configured.AirplanesLive.Capabilities().Supports(domain.CapabilityReceiver) ||
 		!configured.AirplanesLive.Capabilities().Supports(domain.CapabilityAircraft) {
 		t.Fatalf("airplanes.live capabilities are incorrect")
+	}
+}
+
+func TestLocalReadinessIsIndependentOfCommunityHealth(t *testing.T) {
+	now := time.Now()
+	manager := state.NewFeederManager(time.Second)
+	for _, feeder := range []domain.FeederDescriptor{
+		{ID: domain.FeederLocal, SourceKind: domain.FeederSourceLocal, Enabled: true},
+		{ID: "north", SourceKind: domain.FeederSourceAgent, Enabled: true},
+	} {
+		if err := manager.Register(feeder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := health.NewState(now)
+	publishLocal := localPublisher(manager, telemetry.NewMetrics(now), status, status.SetReady)
+	healthy := &domain.Snapshot{FetchedAt: now, Health: domain.Health{
+		Aircraft: domain.SourceHealth{Status: domain.HealthHealthy, LastSuccess: now},
+		Receiver: domain.SourceHealth{Status: domain.HealthDisabled},
+		Stats:    domain.SourceHealth{Status: domain.HealthDisabled},
+	}}
+	offline := &domain.Snapshot{Health: domain.Health{Aircraft: domain.SourceHealth{Status: domain.HealthOffline}}}
+	publishLocal(offline)
+	if !manager.Publish("north", healthy) || status.View(now).Ready {
+		t.Fatal("remote feeder initialized local readiness")
+	}
+	publishLocal(healthy)
+	if !manager.Publish("north", offline) || !status.View(now).Ready || status.View(now).Components["aircraft_source"].Status != "healthy" {
+		t.Fatal("remote outage changed local source status")
+	}
+}
+
+func TestPrivacyDisclosureLabelsOnlyConfiguredData(t *testing.T) {
+	cfg := config.Config{ADSBDB: config.ADSBDB{Enabled: true}, PlaneAlert: config.PlaneAlert{Enabled: true}}
+	joined := func() string {
+		var text string
+		for _, credit := range privacyDisclosure(cfg).Attribution {
+			text += credit.Notice + "\n"
+		}
+		return text
+	}
+	text := joined()
+	if !strings.Contains(text, "ODbL") || !strings.Contains(text, "DbCL") || strings.Contains(text, "David Taylor") {
+		t.Fatal(text)
+	}
+	cfg.ADSBDB.RouteEnabled = true
+	cfg.PlaneAlert.URL = "https://operator.invalid/private.csv"
+	text = joined()
+	if !strings.Contains(text, "David Taylor and Jim Mason") || !strings.Contains(text, "Custom aircraft reference") || strings.Contains(text, "DbCL") || strings.Contains(text, "operator.invalid") {
+		t.Fatal(text)
 	}
 }

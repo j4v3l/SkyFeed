@@ -168,6 +168,7 @@ func (writer *Writer) addEvent(batch *[]WriteEvent, rollups map[reportRollupKey]
 	value.BucketStart = value.BucketStart.UTC().Truncate(time.Hour)
 	key := reportRollupKey{guildID: value.GuildID, scope: value.FeederScope, bucket: value.BucketStart.Unix()}
 	if current, exists := rollups[key]; exists {
+		current.SampleMinutes |= value.SampleMinutes
 		current.AircraftObservations += value.AircraftObservations
 		current.Messages += value.Messages
 		current.EmergencyObservations += value.EmergencyObservations

@@ -80,24 +80,21 @@ func (router *Router) handleModeration(request CommandRequest, responder Interac
 }
 
 func (router *Router) handleModerationComponent(request ComponentRequest, responder InteractionResponder, session Session, action string) error {
-	if action == "moderate-cancel" {
-		router.sessions.Delete(session.ID)
-		return responder.UpdateMessage(messageUpdate(infoMessage("Moderation cancelled", "No Discord action was performed and no case was created.")).ClearComponents())
-	}
-	if action != "moderate-confirm" {
+	validConfirm := action == "moderate-confirm" && (session.Action == "kick" || session.Action == "ban")
+	if (!validConfirm && action != "moderate-cancel") || !router.sessions.consume(session) {
 		return responder.CreateMessage(errorMessage("This moderation control is invalid or expired."))
+	}
+	if action == "moderate-cancel" {
+		return responder.UpdateMessage(messageUpdate(infoMessage("Moderation cancelled", "No Discord action was performed and no case was created.")).ClearComponents())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "moderator") {
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage("Your Moderator or Admin role authorization changed before confirmation.")).ClearComponents())
 	}
 	if !hasNativeModerationPermission(request.Permissions, request.Administrator, session.Action) {
-		router.sessions.Delete(session.ID)
 		return responder.UpdateMessage(messageUpdate(errorMessage(nativeModerationPermissionMessage(session.Action))).ClearComponents())
 	}
-	router.sessions.Delete(session.ID)
 	execution := ModerationExecution{
 		GuildID: request.GuildID, ChannelID: request.ChannelID, ModeratorID: request.UserID,
 		TargetUserID: session.TargetID, Action: session.Action, Reason: session.Reason, Duration: session.Duration, DeleteMessageDuration: session.DeleteMessageDuration,
@@ -238,64 +235,6 @@ func moderationExecutionFromCommand(request CommandRequest) (ModerationExecution
 		GuildID: request.GuildID, ChannelID: request.ChannelID, ModeratorID: request.UserID,
 		TargetUserID: target, Action: request.Subcommand, Reason: reason, Duration: duration, DeleteMessageDuration: deleteDuration,
 	}, nil
-}
-
-func (router *Router) authorizedTier(ctx context.Context, guildID uint64, roleIDs []uint64, administrator bool, required string) bool {
-	if administrator && required == "admin" {
-		return true
-	}
-	bindings, err := router.repository.RoleBindings(ctx, guildID)
-	if err != nil {
-		return false
-	}
-	requiredRank := tierRank(required)
-	for _, binding := range bindings {
-		if tierRank(binding.Tier) < requiredRank || !containsID(roleIDs, binding.RoleID) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func tierRank(tier string) int {
-	switch tier {
-	case "operator":
-		return 1
-	case "moderator":
-		return 2
-	case "admin":
-		return 3
-	default:
-		return 0
-	}
-}
-
-func containsID(values []uint64, wanted uint64) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
-}
-
-func hasNativeModerationPermission(permissions disgocord.Permissions, administrator bool, action string) bool {
-	if administrator || permissions.Has(disgocord.PermissionAdministrator) {
-		return true
-	}
-	switch action {
-	case "kick":
-		return permissions.Has(disgocord.PermissionKickMembers)
-	case "ban", "unban":
-		return permissions.Has(disgocord.PermissionBanMembers)
-	case "delete-message":
-		return permissions.Has(disgocord.PermissionManageMessages)
-	case "case", "history":
-		return permissions.Has(disgocord.PermissionModerateMembers) || permissions.Has(disgocord.PermissionKickMembers) || permissions.Has(disgocord.PermissionBanMembers)
-	default:
-		return permissions.Has(disgocord.PermissionModerateMembers)
-	}
 }
 
 func nativeModerationPermissionMessage(action string) string {

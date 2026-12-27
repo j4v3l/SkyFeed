@@ -4,7 +4,7 @@ import "strings"
 
 const (
 	DefaultCSVURL = "https://raw.githubusercontent.com/sdr-enthusiasts/plane-alert-db/refs/heads/main/plane-alert-db-images.csv"
-	Attribution   = "Interesting aircraft classifications from plane-alert-db (community curated ICAO list)"
+	Attribution   = "Community classifications from plane-alert-db (ODbL database, DbCL contents)"
 )
 
 type Record struct {

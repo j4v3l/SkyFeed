@@ -3,6 +3,7 @@ package discord
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	disgocord "github.com/disgoorg/disgo/discord"
@@ -21,7 +22,7 @@ func TestCommandSchemaIsStableAndVersioned(t *testing.T) {
 	if !bytes.Equal(first, second) {
 		t.Fatal("command schema is not deterministic")
 	}
-	if CommandSchemaVersion != 16 || len(first) < 100 {
+	if CommandSchemaVersion != 22 || len(first) < 100 {
 		t.Fatalf("schema version=%d bytes=%d", CommandSchemaVersion, len(first))
 	}
 }
@@ -123,4 +124,67 @@ func remoteSlashCommand(t *testing.T, command disgocord.SlashCommandCreate, id s
 		t.Fatal(err)
 	}
 	return remote
+}
+
+// Discord returns the channel type filter in numeric order, even if the
+// submitted command listed announcement channels before voice channels.
+func TestCommandChannelTypesMatchDiscordOrder(t *testing.T) {
+	type option struct {
+		ChannelTypes []int    `json:"channel_types"`
+		Options      []option `json:"options"`
+	}
+	var check func(option)
+	check = func(o option) {
+		if !slices.IsSorted(o.ChannelTypes) {
+			t.Errorf("channel types would cause redundant updates: %v", o.ChannelTypes)
+		}
+		for _, child := range o.Options {
+			check(child)
+		}
+	}
+	for _, cmd := range DesiredCommands() {
+		raw, err := json.Marshal(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root option
+		if err := json.Unmarshal(raw, &root); err != nil {
+			t.Fatal(err)
+		}
+		check(root)
+	}
+}
+
+func TestGuildCommandSyncKeepsCommandsWithoutGlobalFields(t *testing.T) {
+	desired := DesiredCommands()
+	var remote []disgocord.ApplicationCommand
+	for _, d := range desired {
+		g := guildCommand(d)
+		switch c := g.(type) {
+		case disgocord.SlashCommandCreate:
+			remote = append(remote, remoteSlashCommand(t, c, "1"))
+		case disgocord.MessageCommandCreate:
+			var m disgocord.MessageCommand
+			raw, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			remote = append(remote, m)
+		}
+	}
+	api := commandAPI{scope: "guild", list: func() ([]disgocord.ApplicationCommand, error) { return remote, nil },
+		update: func(_ snowflake.ID, u disgocord.ApplicationCommandUpdate) (disgocord.ApplicationCommand, error) {
+			t.Errorf("redundant update: %v", u)
+			return nil, nil
+		}}
+	stats, err := syncCommandSet(api, desired)
+	if err != nil || stats.Kept != len(desired) {
+		t.Fatalf("%+v %v", stats, err)
+	}
+	if commandEquivalent(remote[0], desired[0]) {
+		t.Fatal("global check ignored missing fields")
+	}
 }

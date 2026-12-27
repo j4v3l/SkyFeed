@@ -8,10 +8,20 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/domain"
 )
 
+const MaxEnabledWatches = 500
+
 var (
+	ErrWatchLimit        = errors.New("enabled watch limit reached")
+	ErrFeederLimit       = errors.New("community feeder limit reached")
 	ErrEnrollmentInvalid = errors.New("feeder enrollment is invalid, expired, consumed, or revoked")
 	ErrSequenceRejected  = errors.New("feeder sequence was rejected")
 )
+
+type WatchFilter struct {
+	Feeder     domain.FeederID
+	Search     string
+	Page, Size int
+}
 
 type Feeder struct {
 	Descriptor      domain.FeederDescriptor
@@ -41,6 +51,8 @@ const (
 )
 
 type GuildSettings struct {
+	Revision        int64
+	LiveLayout      string
 	GuildID         uint64
 	Units           string
 	Timezone        string
@@ -49,6 +61,15 @@ type GuildSettings struct {
 	DefaultFeederID domain.FeederID
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+// Dashboard persists filter choices only. A nil bound differs from zero feet.
+type Dashboard struct {
+	FeederID         domain.FeederID
+	Sort, Squawk     string
+	PageSize         int
+	RadiusNM         float64
+	MinFeet, MaxFeet *int
 }
 
 type UserPreference struct {
@@ -109,6 +130,7 @@ type FeederEvent struct {
 }
 
 type ReportRollup struct {
+	SampleMinutes         uint64
 	GuildID               uint64
 	FeederScope           domain.FeederID
 	BucketStart           time.Time
@@ -189,6 +211,7 @@ type MessageBinding struct {
 }
 
 type Repository interface {
+	ViewSettings(context.Context, func(SettingsReader) error) error
 	Close() error
 	EnsureGuild(context.Context, uint64) error
 	UpsertGuildSettings(context.Context, GuildSettings) error
@@ -196,12 +219,17 @@ type Repository interface {
 	UpsertFeeder(context.Context, Feeder) error
 	Feeder(context.Context, domain.FeederID) (Feeder, error)
 	Feeders(context.Context, uint64, int) ([]Feeder, error)
+	CreateInvitedFeeder(context.Context, Feeder, FeederEnrollment, int) error
 	CreateFeederEnrollment(context.Context, FeederEnrollment) error
 	ConsumeFeederEnrollment(context.Context, []byte, []byte, time.Time) (Feeder, error)
 	RevokeFeeder(context.Context, domain.FeederID, time.Time) error
-	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, time.Time) (SequenceAcceptance, error)
+	AcceptFeederSequence(context.Context, domain.FeederID, uint64, []byte, []byte, time.Time) (SequenceAcceptance, error)
 	UpsertUserPreference(context.Context, UserPreference) error
 	UserPreference(context.Context, uint64, uint64) (UserPreference, error)
+	PersonalDashboard(context.Context, uint64, uint64) (Dashboard, bool, error)
+	SetPersonalDashboard(context.Context, uint64, uint64, *Dashboard) error
+	SetQuietHours(context.Context, uint64, uint64, domain.QuietHours) error
+	QuietHours(context.Context, uint64, uint64) (domain.QuietHours, error)
 	UpsertChannelBinding(context.Context, ChannelBinding) error
 	ChannelBindings(context.Context, uint64) ([]ChannelBinding, error)
 	UpsertRoleBinding(context.Context, RoleBinding) error
@@ -211,6 +239,9 @@ type Repository interface {
 	UpdateWatchRule(context.Context, domain.WatchRule) error
 	DeleteWatchRule(context.Context, int64, uint64) error
 	WatchRules(context.Context, uint64, uint64, int) ([]domain.WatchRule, error)
+	VisibleWatchPage(context.Context, uint64, uint64, WatchFilter) ([]domain.WatchRule, int, error)
+	VisibleWatchRule(context.Context, uint64, uint64, int64) (domain.WatchRule, bool, error)
+	WatchCounts(context.Context, uint64) (total, enabled int, err error)
 	AllWatchRules(context.Context, uint64, int) ([]domain.WatchRule, error)
 	UpsertAlertState(context.Context, domain.AlertState) error
 	AlertStates(context.Context, int) ([]domain.AlertState, error)
@@ -221,9 +252,11 @@ type Repository interface {
 	UpsertAlertConfig(context.Context, AlertConfig) error
 	AlertConfigs(context.Context, uint64) ([]AlertConfig, error)
 	UpsertReportSchedule(context.Context, ReportSchedule) (ReportSchedule, error)
+	ReportByID(context.Context, uint64, int64) (ReportSchedule, bool, error)
 	ReportSchedules(context.Context, uint64) ([]ReportSchedule, error)
 	MarkReportScheduleRun(context.Context, int64, uint64, time.Time) error
 	ReportSummary(context.Context, uint64, time.Time, time.Time) (ReportSummary, error)
+	CompareTraffic(context.Context, uint64, domain.FeederID, time.Time, time.Duration) (TrafficComparison, error)
 	ReportSummaryForScope(context.Context, uint64, domain.FeederID, time.Time, time.Time) (ReportSummary, error)
 	UpsertMessageBinding(context.Context, MessageBinding) error
 	MessageBinding(context.Context, uint64, string) (MessageBinding, bool, error)

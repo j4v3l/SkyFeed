@@ -1,15 +1,15 @@
 { self, lib, buildGoModule }:
 
 let
-  versionInfo = self.shortRev or self.dirtyShortRev or "unknown";
+  release = lib.removeSuffix "\n" (builtins.readFile (self + "/VERSION"));
   buildDate = self.lastModifiedDate or "1970-01-01";
 in
 buildGoModule {
   pname = "skyfeed";
-  version = "0-unstable-${versionInfo}";
+  version = release;
   src = self;
 
-  vendorHash = "sha256-fLf/HXUxQ1G24C9sMmS0l+iNSodOH2QbtZdXGcR24Bc=";
+  vendorHash = "sha256-wyMfoDKHQYj++vYWwH9Y71FH3lgs7uFWzZm2hHsWSIc=";
 
   doCheck = true;
 
@@ -18,7 +18,7 @@ buildGoModule {
   ldflags = [
     "-s"
     "-w"
-    "-X github.com/j4v3l/SkyFeed/internal/buildinfo.Version=${versionInfo}"
+    "-X github.com/j4v3l/SkyFeed/internal/buildinfo.Version=v${release}"
     "-X github.com/j4v3l/SkyFeed/internal/buildinfo.Commit=${self.rev or "unknown"}"
     "-X github.com/j4v3l/SkyFeed/internal/buildinfo.BuildDate=${buildDate}"
   ];

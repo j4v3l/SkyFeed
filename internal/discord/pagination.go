@@ -8,20 +8,21 @@ import (
 	disgocord "github.com/disgoorg/disgo/discord"
 	"github.com/j4v3l/SkyFeed/internal/discord/render"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/storage"
 )
 
 const (
-	viewFeedersList          = "feeders-list"
-	viewWatchRulesList       = "watch-rules-list"
-	viewAlertConfigsList     = "alert-configs-list"
-	viewReportSchedulesList  = "report-schedules-list"
-	viewModerationHistory    = "moderation-history"
-	maximumStoredListRecords = 250
+	viewFeederReliability   = "feeder-reliability"
+	viewFeedersList         = "feeders-list"
+	viewWatchRulesList      = "watch-rules-list"
+	viewAlertConfigsList    = "alert-configs-list"
+	viewReportSchedulesList = "report-schedules-list"
+	viewModerationHistory   = "moderation-history"
 )
 
 func isStoredListView(view string) bool {
 	switch view {
-	case viewFeedersList, viewWatchRulesList, viewAlertConfigsList, viewReportSchedulesList, viewModerationHistory:
+	case viewFeederReliability, viewFeedersList, viewWatchRulesList, viewAlertConfigsList, viewReportSchedulesList, viewModerationHistory:
 		return true
 	default:
 		return false
@@ -77,6 +78,11 @@ func (router *Router) authorizeStoredListComponent(request ComponentRequest, ses
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	switch session.View {
+	case viewFeederReliability:
+		if (!request.Administrator && !request.Permissions.Has(disgocord.PermissionManageGuild)) ||
+			!router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "admin") {
+			return errors.New("your Admin permissions changed. Run `/feeders reliability` again")
+		}
 	case viewModerationHistory:
 		if !router.authorizedTier(ctx, request.GuildID, request.RoleIDs, request.Administrator, "moderator") ||
 			!hasNativeModerationPermission(request.Permissions, request.Administrator, "history") {
@@ -99,20 +105,39 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 	var embed disgocord.Embed
 	total := 0
 	switch session.View {
-	case viewFeedersList:
+	case viewFeedersList, viewFeederReliability:
 		configuredLimit := router.feederAdmin.MaxFeeders
 		if configuredLimit <= 0 {
 			configuredLimit = 100
 		}
-		limit := min(configuredLimit+1, maximumStoredListRecords)
+		limit := min(configuredLimit, domain.MaxCommunityFeeders) + 1
 		feeders, err := router.repository.Feeders(ctx, session.GuildID, limit)
 		if err != nil {
 			return disgocord.MessageCreate{}, err
+		}
+		if session.View == viewFeederReliability {
+			provider, ok := router.snapshots.(interface {
+				DeliveryStats() map[domain.FeederID]domain.FeederDelivery
+			})
+			if !ok {
+				return disgocord.MessageCreate{}, errors.New("feeder delivery statistics unavailable")
+			}
+			stats := provider.DeliveryStats()
+			items := make([]render.DeliveryItem, 0, len(feeders))
+			for _, f := range feeders {
+				items = append(items, render.DeliveryItem{Name: f.Descriptor.DisplayName, Enabled: f.Descriptor.Enabled, Delivery: stats[f.Descriptor.ID]})
+			}
+			total = len(items)
+			embed = render.ReliabilityPage(items, session.Page, session.PageSize, now)
+			break
 		}
 		health := router.feederSummaries()
 		items := make([]render.FeederListItem, 0, len(feeders))
 		for _, feeder := range feeders {
 			summary := health[feeder.Descriptor.ID]
+			if summary.ID == domain.FeederLocal && router.privacy.AutomaticAirport {
+				feeder.Descriptor = summary.FeederDescriptor
+			}
 			state := "offline"
 			if !feeder.Descriptor.Enabled {
 				state = "disabled"
@@ -127,21 +152,12 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 		total = len(items)
 		embed = render.FeedersPage(items, session.Page, session.PageSize, now)
 	case viewWatchRulesList:
-		rules, err := router.repository.WatchRules(ctx, session.GuildID, session.UserID, maximumStoredListRecords)
+		rules, count, err := router.repository.VisibleWatchPage(ctx, session.GuildID, session.UserID, storage.WatchFilter{Feeder: session.FeederID, Page: session.Page, Size: session.PageSize})
 		if err != nil {
 			return disgocord.MessageCreate{}, err
 		}
-		if session.FeederID != "" && session.FeederID != domain.FeederAll {
-			filtered := rules[:0]
-			for _, rule := range rules {
-				if rule.FeederScope == session.FeederID {
-					filtered = append(filtered, rule)
-				}
-			}
-			rules = filtered
-		}
-		total = len(rules)
-		embed = render.WatchRulesPage(rules, session.Page, session.PageSize, now)
+		total = count
+		embed = render.WatchRulesPage(rules, total, session.Page, session.PageSize, now)
 	case viewAlertConfigsList:
 		values, err := router.repository.AlertConfigs(ctx, session.GuildID)
 		if err != nil {
@@ -175,14 +191,21 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 }
 
 func (router *Router) pagedControls(message disgocord.MessageCreate, session Session, maxPage int) disgocord.MessageCreate {
-	previousID, _ := CustomID(session.ID, "previous")
-	nextID, _ := CustomID(session.ID, "next")
-	refreshID, _ := CustomID(session.ID, "refresh")
-	closeID, _ := CustomID(session.ID, "close")
-	return message.AddActionRow(
-		disgocord.NewSecondaryButton("Previous", previousID).WithDisabled(session.Page <= 0),
-		disgocord.NewSecondaryButton("Refresh", refreshID),
-		disgocord.NewSecondaryButton("Next", nextID).WithDisabled(session.Page >= maxPage),
-		disgocord.NewDangerButton("Close", closeID),
-	)
+	controls := make([]disgocord.InteractiveComponent, 0, 4)
+	if maxPage > 0 {
+		controls = append(controls, shortcut(session.ID, "previous", "Previous", "").WithDisabled(session.Page <= 0))
+	}
+	controls = append(controls, shortcut(session.ID, "refresh", "Refresh", "").WithStyle(disgocord.ButtonStylePrimary))
+	if maxPage > 0 {
+		controls = append(controls, shortcut(session.ID, "next", "Next", "").WithDisabled(session.Page >= maxPage))
+	}
+	if session.View == "traffic" || ((session.View == "nearby" || session.View == viewDashboard) && router.referenceAirport(session.FeederID).HasPosition) {
+		if maxPage > 0 {
+			message = message.AddActionRow(controls...)
+			controls = nil
+		}
+		controls = append(controls, shortcut(session.ID, "open-radar", "Radar", ""), shortcut(session.ID, "open-airport", "Airport", ""))
+	}
+	controls = append(controls, shortcut(session.ID, "close", "Close", ""))
+	return message.AddActionRow(controls...)
 }

@@ -23,7 +23,12 @@ services:
       GOMEMLIMIT: 115MiB
     volumes:
       - skyfeed-agent-data:/var/lib/skyfeed-agent
-      - ../secrets/skyfeed-agent:/run/secrets:ro
+      - type: bind
+        source: ../secrets/skyfeed-agent
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     tmpfs:
       - /tmp:size=8m,mode=1777,nosuid,nodev,noexec
     stop_grace_period: 20s

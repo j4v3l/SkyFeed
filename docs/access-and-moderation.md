@@ -12,6 +12,9 @@ visibility in the client as authorization.
 ## Access tiers
 
 Viewer access covers read-only aircraft, weather, feeder, and help views.
+Members can save their own dashboard filters, units and personal watch
+preferences. Personal dashboard controls are private to the invoking member
+and do not change the shared dashboard.
 Operator, Moderator, and Admin tiers are bound to existing Discord roles with
 protected `/settings roles` commands. A server owner or member with Discord's
 Administrator permission provides the initial bootstrap.
@@ -20,13 +23,38 @@ Administrator permission provides the initial bootstrap.
 - Moderators use moderation commands with the matching native Discord
   permission and a valid role hierarchy.
 - Admins manage SkyFeed settings with Manage Server. Role-binding changes also
-  require Manage Roles. Message deletion additionally requires Manage Messages
-  in the target channel.
+  require Manage Roles. Message deletion additionally requires View Channel,
+  Read Message History and Manage Messages in the target channel. Voice
+  channels require Connect. For [private threads](https://docs.discord.com/developers/topics/threads#permissions),
+  the admin must be a thread member or have Manage Threads. SkyFeed also
+  needs access to the target thread.
 
-The bot itself should receive only the permissions it needs: View Channels,
-Send Messages, Embed Links, Read Message History, Manage Messages, Moderate
-Members, Kick Members, and Ban Members. Attach Files is optional. Do not grant
-Administrator, Manage Roles, Message Content, or privileged member intents.
+Grant View Channels, Send Messages, Embed Links and Read Message History
+where the bot posts. Enable Manage Messages, Moderate Members, Kick Members
+and Ban Members only for the moderation features you use. Allow Attach Files
+for radar and recent track images. Without it, SkyFeed can still show text and
+controls. Leave Administrator, Manage Roles, Message Content and privileged
+member intents disabled.
+
+## Managing server settings
+
+A nonzero startup role ID is a pin. Both editors show it as managed by the
+host. Use `/settings roles list` for effective and configured mappings.
+Binding changes require a private confirmation from the original caller.
+Unbound, deleted and host-managed roles are separate states.
+
+[Station administration](administration.md) requires both a station Admin
+login and a private Discord link. `/settings dashboard link`, `approve`
+and `unlink` appear when the host enables the socket. The same permission
+and role checks apply to both editors. Native Discord grants remain in
+Discord. The shared live message supports `/settings layout`. Removing
+a channel binding with `/settings clear-channel` leaves old posts intact.
+
+The optional station assistant accepts public flight questions through
+`/ask` and direct mentions in the configured server. `/diagnose` is
+private and requires an operator-or-higher tier with Manage Server or
+Discord administrative recovery. No assistant commands are registered
+when the integration is disabled.
 
 ## Moderation records
 

@@ -7,19 +7,61 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/domain"
 )
 
+var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,62}$`)
+var stationPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$`)
+
+func (cfg *Config) validateAdministration() error {
+	a := cfg.Administration
+	for _, section := range a.WriteSections {
+		if !slices.Contains([]string{"channels", "defaults", "roles", "alerts", "reports", "watches"}, section) {
+			return errors.New("unknown SKYFEED_ADMIN_SECTIONS entry")
+		}
+	}
+	if a.Socket != "" {
+		if !filepath.IsAbs(a.Socket) || filepath.Clean(a.Socket) != a.Socket || len(a.Socket) > 100 || !strings.HasSuffix(a.Socket, ".sock") || !accountPattern.MatchString(a.PeerUser) || a.PeerUser == "root" || !stationPattern.MatchString(a.Station) {
+			return errors.New("administration requires a private absolute .sock path, a non-root peer account and a station name")
+		}
+	} else if a.AllowWrites {
+		return errors.New("SKYFEED_ADMIN_WRITES requires the local administration socket")
+	}
+	if a.RoleMode != "" && a.RoleMode != "pinned" && a.RoleMode != "skyfeed" {
+		return errors.New("SKYFEED_ROLE_MODE must be pinned or skyfeed")
+	}
+	if a.RoleMode == "skyfeed" && (cfg.Discord.AdminRoleID != 0 || cfg.Discord.ModeratorRoleID != 0 || cfg.Discord.OperatorRoleID != 0) {
+		return errors.New("remove all three startup role IDs together before the SkyFeed role trial")
+	}
+	if a.RoleBackup != "" && (!filepath.IsAbs(a.RoleBackup) || filepath.Clean(a.RoleBackup) != a.RoleBackup || a.RoleBackup == cfg.DatabasePath || a.RoleBackup == cfg.Discord.TokenFile) {
+		return errors.New("SKYFEED_ROLE_BACKUP must be a separate standalone backup")
+	}
+	return nil
+}
+
 func (cfg *Config) validateStatic() error {
 	var errs []error
+	if err := cfg.validateAdministration(); err != nil {
+		errs = append(errs, err)
+	}
 	if cfg.Discord.TokenFile == "" {
 		errs = append(errs, errors.New("SKYFEED_DISCORD_TOKEN_FILE is required"))
 	} else if !filepath.IsAbs(cfg.Discord.TokenFile) {
 		errs = append(errs, errors.New("SKYFEED_DISCORD_TOKEN_FILE must be an absolute path"))
+	}
+	if cfg.Discord.AssistantURL != "" || cfg.Discord.AssistantTokenFile != "" {
+		port, portErr := strconv.ParseUint(strings.TrimPrefix(cfg.Discord.AssistantURL, "http://127.0.0.1:"), 10, 16)
+		if portErr != nil || port == 0 || cfg.Discord.AssistantURL != fmt.Sprintf("http://127.0.0.1:%d", port) ||
+			!filepath.IsAbs(cfg.Discord.AssistantTokenFile) || filepath.Clean(cfg.Discord.AssistantTokenFile) != cfg.Discord.AssistantTokenFile ||
+			cfg.Discord.AssistantTokenFile == cfg.Discord.TokenFile {
+			errs = append(errs, errors.New("the assistant requires a local HTTP origin on 127.0.0.1 with a port and a separate absolute token file"))
+		}
 	}
 	if cfg.Discord.ApplicationID == 0 {
 		errs = append(errs, errors.New("SKYFEED_DISCORD_APPLICATION_ID is required and must be non-zero"))
@@ -101,7 +143,7 @@ func (cfg *Config) validateStatic() error {
 			errs = append(errs, errors.New("SKYFEED_AGENT_PUBLIC_URL must be an absolute HTTPS URL when agent ingress is enabled"))
 		}
 	}
-	if cfg.AgentIngress.MaxFeeders < 1 || cfg.AgentIngress.MaxFeeders > 250 {
+	if cfg.AgentIngress.MaxFeeders < 1 || cfg.AgentIngress.MaxFeeders > domain.MaxCommunityFeeders {
 		errs = append(errs, errors.New("SKYFEED_AGENT_MAX_FEEDERS must be between 1 and 250"))
 	}
 	if cfg.AgentIngress.Workers < 1 || cfg.AgentIngress.Workers > 16 {
@@ -144,6 +186,15 @@ func validateProviderOrder(providers []domain.ProviderID) (bool, error) {
 
 func validateAirplanesLive(value AirplanesLive, enabled bool) error {
 	centerConfigured := value.PublicAirportCode != "" || value.Latitude != nil || value.Longitude != nil
+	if value.AutoAirport {
+		if enabled || centerConfigured {
+			return errors.New("automatic airport selection requires readsb alone and no fixed public center coordinates")
+		}
+		if value.RadiusNM < 1 || value.RadiusNM > 250 {
+			return errors.New("SKYFEED_AIRPLANES_LIVE_RADIUS_NM must be between 1 and 250")
+		}
+		return nil
+	}
 	if !enabled && !centerConfigured {
 		return nil
 	}

@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	ErrQueueFull = errors.New("outbound queue full")
-	ErrNoRun     = errors.New("outbound job has no run function")
+	errSuppressed = errors.New("alert suppressed by policy")
+	ErrQueueFull  = errors.New("outbound queue full")
+	ErrNoRun      = errors.New("outbound job has no run function")
 )
 
 type Priority uint8
@@ -50,12 +51,16 @@ type OutboundScheduler struct {
 	mu      sync.Mutex
 	pending map[Priority]map[string]struct{}
 
-	accepted  atomic.Uint64
-	succeeded atomic.Uint64
-	failed    atomic.Uint64
-	retried   atomic.Uint64
-	dropped   atomic.Uint64
-	coalesced atomic.Uint64
+	accepted      atomic.Uint64
+	succeeded     atomic.Uint64
+	failed        atomic.Uint64
+	retried       atomic.Uint64
+	dropped       atomic.Uint64
+	coalesced     atomic.Uint64
+	suppressed    atomic.Uint64
+	delivered     atomic.Uint64
+	alertFailures atomic.Uint64
+	lastDelivery  atomic.Pointer[time.Time]
 
 	retryBase time.Duration
 }
@@ -255,17 +260,34 @@ func (scheduler *OutboundScheduler) nextBackground(ctx context.Context) (Outboun
 }
 
 func (scheduler *OutboundScheduler) execute(ctx context.Context, job OutboundJob) {
+	alert := job.Priority == PriorityAlert || job.Priority == PriorityEmergency
+	fail := func() {
+		scheduler.failed.Add(1)
+		if alert {
+			scheduler.alertFailures.Add(1)
+		}
+	}
 	attempts := 1
 	if job.Retryable {
 		attempts = 3
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
-		if err := job.Run(ctx); err == nil {
+		err := job.Run(ctx)
+		if err == nil {
 			scheduler.succeeded.Add(1)
+			if alert {
+				now := time.Now().UTC()
+				scheduler.lastDelivery.Store(&now)
+				scheduler.delivered.Add(1)
+			}
+			return
+		}
+		if alert && errors.Is(err, errSuppressed) {
+			scheduler.suppressed.Add(1)
 			return
 		}
 		if attempt+1 >= attempts || ctx.Err() != nil {
-			scheduler.failed.Add(1)
+			fail()
 			return
 		}
 		scheduler.retried.Add(1)
@@ -275,7 +297,7 @@ func (scheduler *OutboundScheduler) execute(ctx context.Context, job OutboundJob
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			scheduler.failed.Add(1)
+			fail()
 			return
 		case <-timer.C:
 		}

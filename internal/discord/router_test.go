@@ -406,7 +406,7 @@ func TestRouterPersonalUnitsOverrideGuildDefault(t *testing.T) {
 	if err := router.HandleCommand(CommandRequest{Name: "aircraft", UserID: 1, GuildID: 2, ChannelID: 3, Strings: map[string]string{"query": "ABC123"}}, imperial); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(imperial.created[0].Embeds[0].Fields[0].Value, "mi") {
+	if !strings.Contains(fieldValues(imperial.created[0].Embeds[0]), "mi") {
 		t.Fatalf("imperial guild default not used: %#v", imperial.created[0].Embeds[0])
 	}
 	settings.Units = "metric"
@@ -417,7 +417,7 @@ func TestRouterPersonalUnitsOverrideGuildDefault(t *testing.T) {
 	if err := router.HandleCommand(CommandRequest{Name: "aircraft", UserID: 1, GuildID: 2, ChannelID: 3, Strings: map[string]string{"query": "ABC123"}}, metric); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(metric.created[0].Embeds[0].Fields[0].Value, "km") {
+	if !strings.Contains(fieldValues(metric.created[0].Embeds[0]), "km") {
 		t.Fatalf("guild units not used: %#v", metric.created[0].Embeds[0])
 	}
 	preference := &responseRecorder{}
@@ -428,7 +428,7 @@ func TestRouterPersonalUnitsOverrideGuildDefault(t *testing.T) {
 	if err := router.HandleCommand(CommandRequest{Name: "aircraft", UserID: 1, GuildID: 2, ChannelID: 4, Strings: map[string]string{"query": "ABC123"}}, aviation); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(aviation.created[0].Embeds[0].Fields[0].Value, "NM") {
+	if !strings.Contains(fieldValues(aviation.created[0].Embeds[0]), "NM") {
 		t.Fatalf("personal units not used: %#v", aviation.created[0].Embeds[0])
 	}
 }
@@ -478,9 +478,12 @@ func TestRouterEmergencyAndTrafficViews(t *testing.T) {
 	snapshot.Aircraft[0].Squawk = "7700"
 	snapshot.Aircraft[0].Emergency = "general"
 	snapshot.Aircraft[1].HasDistance = true
-	snapshot.Aircraft[1].DistanceNM = 12
+	snapshot.Aircraft[1].DistanceNM = 500
+	snapshot.Aircraft[1].HasPosition = true
+	snapshot.Aircraft[1].Latitude, snapshot.Aircraft[1].Longitude = 40.64, -73.78
 	router := NewRouter(snapshotStub{snapshot}, NewSessionManager(100, 10, time.Minute), 2, now)
-	router.SetPrivacyDisclosure(privacy.NewDisclosure([]string{"readsb"}, "KPBI", 50, nil, nil))
+	router.now = func() time.Time { return now }
+	router.SetPrivacyDisclosure(privacy.NewDisclosure([]string{"readsb"}, "KJFK", 50, nil, nil))
 
 	emergency := &responseRecorder{}
 	if err := router.HandleCommand(CommandRequest{Name: "emergency", UserID: 1, GuildID: 2, ChannelID: 3}, emergency); err != nil {
@@ -494,7 +497,7 @@ func TestRouterEmergencyAndTrafficViews(t *testing.T) {
 	if err := router.HandleCommand(CommandRequest{Name: "traffic", UserID: 1, GuildID: 2, ChannelID: 3, Floats: map[string]float64{"radius-nm": 20}}, traffic); err != nil {
 		t.Fatal(err)
 	}
-	if len(traffic.created) != 1 || !strings.Contains(traffic.created[0].Embeds[0].Title, "Traffic") {
+	if len(traffic.created) != 1 || !strings.Contains(traffic.created[0].Embeds[0].Title, "Traffic") || len(traffic.created[0].Embeds[0].Fields) == 0 || snapshot.Aircraft[1].DistanceNM != 500 {
 		t.Fatalf("traffic = %#v", traffic.created)
 	}
 }

@@ -1,8 +1,11 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -361,8 +364,27 @@ func TestBackupCanBeOpenedAndRestored(t *testing.T) {
 	if err := store.Backup(ctx, backup); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Backup(ctx, backup); err == nil {
+		t.Fatal("overwrote an existing backup")
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range []string{backup, filepath.Join(directory, "live.db")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			t.Errorf("%s mode = %o, want owner access only", path, info.Mode().Perm())
+		}
+	}
+	empty := filepath.Join(directory, "empty.db")
+	if err := os.WriteFile(empty+"-wal", []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(ctx, backup, empty); err == nil {
+		t.Fatal("restored over orphaned WAL")
 	}
 	preserved, err := Restore(ctx, backup, filepath.Join(directory, "live.db"))
 	if err != nil || preserved == "" {
@@ -428,5 +450,134 @@ func BenchmarkSQLiteBatch(b *testing.B) {
 		if err := store.AddReportRollup(context.Background(), storage.ReportRollup{GuildID: 1, BucketStart: time.Unix(1_700_000_000, 0), AircraftObservations: 1, Messages: 10}); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestRestoreRejectsInvalidBackupsBeforeReplacingDatabase(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	live := filepath.Join(dir, "live.db")
+	store, err := Open(ctx, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureGuild(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"unrelated", "empty", "truncated"} {
+		t.Run(name, func(t *testing.T) {
+			backup := filepath.Join(dir, name+".db")
+			if name == "unrelated" {
+				other, err := sql.Open("sqlite", backup)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.Exec("CREATE TABLE unrelated (value TEXT)"); err != nil {
+					t.Fatal(err)
+				}
+				if err := other.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var content []byte
+				if name == "truncated" {
+					content = before[:128]
+				}
+				if err := os.WriteFile(backup, content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Restore(ctx, backup, live); err == nil {
+				t.Fatal("invalid backup accepted")
+			}
+			after, err := os.ReadFile(live)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("live database changed, err=%v", err)
+			}
+		})
+	}
+}
+
+func TestEnabledWatchCapacityAndVisibility(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "watches.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, guild := range []uint64{42, 43} {
+		if err := store.EnsureGuild(ctx, guild); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draft := domain.WatchRule{GuildID: 42, UserID: 7, Type: domain.RuleICAO, Value: "ABCD12"}
+	disabled, err := store.CreateWatchRule(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft.Enabled = true
+	for range storage.MaxEnabledWatches - 1 {
+		if _, err := store.CreateWatchRule(ctx, draft); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := store.CreateWatchRule(ctx, draft); result <- err }()
+	}
+	a, b := <-result, <-result
+	if !(a == nil && errors.Is(b, storage.ErrWatchLimit) || b == nil && errors.Is(a, storage.ErrWatchLimit)) {
+		t.Fatalf("concurrent creates: %v %v", a, b)
+	}
+	enabled, err := store.EnabledWatchRules(ctx, 42)
+	if err != nil || len(enabled) != storage.MaxEnabledWatches || enabled[0].ID == disabled.ID {
+		t.Fatalf("loaded %d enabled rules: %v", len(enabled), err)
+	}
+	last := enabled[len(enabled)-1]
+	for _, filter := range []storage.WatchFilter{{Page: 100, Size: 5}, {Search: "#501", Size: 25}} {
+		rows, total, err := store.VisibleWatchPage(ctx, 42, 7, filter)
+		if err != nil || len(rows) != 1 || rows[0].ID != last.ID || total == 0 {
+			t.Fatalf("page %+v total=%d err=%v", rows, total, err)
+		}
+		if rows, total, err := store.VisibleWatchPage(ctx, 42, 8, filter); err != nil || len(rows) != 0 || total != 0 {
+			t.Fatal("another user's watch was disclosed")
+		}
+	}
+	if _, n, err := store.VisibleWatchPage(ctx, 42, 7, storage.WatchFilter{Feeder: "other", Size: 5}); n != 0 || err != nil {
+		t.Fatal("watch feeder filter failed")
+	}
+	for _, user := range []uint64{7, 8} {
+		_, found, err := store.VisibleWatchRule(ctx, 42, user, last.ID)
+		if err != nil || found != (user == 7) {
+			t.Fatalf("visibility %v %v", found, err)
+		}
+	}
+	disabled.Enabled = true
+	if err := store.UpdateWatchRule(ctx, disabled); !errors.Is(err, storage.ErrWatchLimit) {
+		t.Fatalf("enabled past capacity: %v", err)
+	}
+	if err := store.UpdateWatchRule(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	last.Enabled = false
+	if err := store.UpdateWatchRule(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateWatchRule(ctx, disabled); err != nil {
+		t.Fatal(err)
+	}
+	if total, n, err := store.WatchCounts(ctx, 42); err != nil || total != storage.MaxEnabledWatches+1 || n != storage.MaxEnabledWatches {
+		t.Fatalf("counts %d %d %v", total, n, err)
+	}
+	draft.GuildID = 43
+	if _, err := store.CreateWatchRule(ctx, draft); err != nil {
+		t.Fatal(err)
 	}
 }

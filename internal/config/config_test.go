@@ -22,6 +22,10 @@ func TestLoadWithDefaultsAndRedaction(t *testing.T) {
 		t.Fatalf("load configuration: %v", err)
 	}
 
+	addr, err := HealthAddress(mapLookup(environment))
+	if err != nil || addr != "127.0.0.1:9090" || cfg.HealthAddr != addr {
+		t.Fatalf("health listener=%q, probe=%q, err=%v", cfg.HealthAddr, addr, err)
+	}
 	if cfg.ADSB.AircraftPoll != time.Second || cfg.ADSB.MetadataPoll != 30*time.Second {
 		t.Fatalf("unexpected poll defaults: %#v", cfg.ADSB)
 	}
@@ -223,5 +227,97 @@ func mapLookup(values map[string]string) LookupEnv {
 	return func(key string) (string, bool) {
 		value, ok := values[key]
 		return value, ok
+	}
+}
+
+func TestAutomaticAirportExcludesExternalFallbackAndPrivateCoordinates(t *testing.T) {
+	for _, bad := range []string{"", "SKYFEED_PUBLIC_CENTER_LATITUDE", "SKYFEED_PUBLIC_CENTER_LONGITUDE", "SKYFEED_AIRCRAFT_PROVIDER_ORDER"} {
+		env := validEnvironment()
+		env["SKYFEED_PUBLIC_CENTER_AIRPORT_CODE"] = "auto"
+		if bad != "" {
+			env[bad] = "30"
+		}
+		if bad == "SKYFEED_AIRCRAFT_PROVIDER_ORDER" {
+			env[bad] = "readsb,airplanes-live"
+		}
+		cfg, err := LoadWith(mapLookup(env), func(string) ([]byte, error) { return []byte("token"), nil })
+		if bad == "" && (err != nil || !cfg.AirplanesLive.AutoAirport || cfg.AirplanesLive.PublicAirportCode != "") {
+			t.Fatalf("auto config %v", err)
+		}
+		if bad != "" && err == nil {
+			t.Fatalf("auto accepted %s", bad)
+		}
+	}
+}
+
+func TestPrivateControlOptions(t *testing.T) {
+	env := validEnvironment()
+	load := func() (Config, error) {
+		return LoadWith(mapLookup(env), func(string) ([]byte, error) { return []byte("synthetic.test.token"), nil })
+	}
+	cfg, err := load()
+	if err != nil || cfg.Discord.DashboardLink || cfg.Administration.AllowWrites || len(cfg.Administration.WriteSections) != 0 {
+		t.Fatal("management must be opt-in", err)
+	}
+	env["SKYFEED_ADMIN_SOCKET"] = "/run/skyfeed-admin/control.sock"
+	env["SKYFEED_ADMIN_PEER"] = "adsb-dashboard"
+	env["SKYFEED_ADMIN_STATION"] = "Test station"
+	cfg, err = load()
+	if err != nil || !cfg.Discord.DashboardLink || cfg.Administration.AllowWrites {
+		t.Fatal("read-only opt-in", err)
+	}
+	env["SKYFEED_ADMIN_WRITES"] = "true"
+	env["SKYFEED_ADMIN_SECTIONS"] = "channels,defaults"
+	cfg, err = load()
+	if err != nil || len(cfg.Administration.WriteSections) != 2 {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ key, value string }{
+		{"SOCKET", "relative.sock"}, {"PEER", "root"}, {"STATION", "Test\nstation"}, {"SECTIONS", "defaults,secrets"},
+	} {
+		key := "SKYFEED_ADMIN_" + c.key
+		old := env[key]
+		env[key] = c.value
+		if _, err := load(); err == nil {
+			t.Errorf("accepted invalid %s", key)
+		}
+		env[key] = old
+	}
+	env["SKYFEED_ROLE_MODE"] = "skyfeed"
+	env["SKYFEED_DISCORD_OPERATOR_ROLE_ID"] = "9"
+	if _, err := load(); err == nil {
+		t.Fatal("role trial accepted startup pins")
+	}
+}
+
+func TestAssistantSecretsAndOrigin(t *testing.T) {
+	env := validEnvironment()
+	env["SKYFEED_ASSISTANT_TOKEN_FILE"] = "/run/credentials/station-assistant"
+	token := strings.Repeat("synthetic", 5)
+	load := func(origin string) (Config, error) {
+		env["SKYFEED_ASSISTANT_URL"] = origin
+		return LoadWith(mapLookup(env), func(file string) ([]byte, error) {
+			if file == env["SKYFEED_ASSISTANT_TOKEN_FILE"] {
+				return []byte(token), nil
+			}
+			return []byte("synthetic.discord.token"), nil
+		})
+	}
+	for _, url := range []string{"", "https://example.invalid", "http://127.0.0.1:0", "http://localhost:8098", "http://127.0.0.1:80@other.invalid", "http://127.0.0.1:8098/v1/ask", "http://127.0.0.1:8098?key=test"} {
+		if _, err := load(url); err == nil {
+			t.Error("accepted invalid origin")
+		}
+	}
+	cfg, err := load("http://127.0.0.1:11435/")
+	if err != nil || cfg.Discord.AssistantToken.Reveal() != token || cfg.Discord.AssistantURL != "http://127.0.0.1:11435" {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil || strings.Contains(string(data), token) {
+		t.Fatal("assistant credential was not redacted")
+	}
+	token = "short"
+	if _, err := load("http://127.0.0.1:11435"); err == nil {
+		t.Fatal("accepted weak credential")
 	}
 }

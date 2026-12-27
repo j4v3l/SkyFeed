@@ -59,6 +59,7 @@ func (router *Router) buildSystemAudit(ctx context.Context, guildID uint64) (ren
 		audit.OverallStatus = view.Status
 		audit.Live = view.Live
 		audit.Ready = view.Ready
+		audit.Discord = view.Discord
 		if view.Uptime > 0 {
 			audit.Uptime = view.Uptime
 		}
@@ -118,8 +119,8 @@ func (router *Router) buildSystemAudit(ctx context.Context, guildID uint64) (ren
 			audit.Roles = append(audit.Roles, fmt.Sprintf("%s → `%d`", role.Tier, role.RoleID))
 		}
 	}
-	if rules, err := router.repository.AllWatchRules(ctx, guildID, 500); err == nil {
-		audit.WatchRules = len(rules)
+	if total, enabled, err := router.repository.WatchCounts(ctx, guildID); err == nil {
+		audit.WatchRules, audit.EnabledWatches = total, enabled
 	}
 	if configs, err := router.repository.AlertConfigs(ctx, guildID); err == nil {
 		audit.AlertConfigs = len(configs)

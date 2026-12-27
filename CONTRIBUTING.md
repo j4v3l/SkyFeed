@@ -18,7 +18,7 @@ Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
-Requirements: Go **1.27.0** (see `go.mod`), Docker optional for Compose smoke
+Requirements: Go **1.27.5** (see `go.mod`), Docker optional for Compose smoke
 tests.
 
 ```sh
@@ -41,6 +41,12 @@ nix flake check
   `dev`. The default branch is `dev`.
 - `main` is the release branch. Only the repository's `dev` branch may open a
   promotion pull request to `main`.
+- Disable automatic Cursor co-author trailers for this repository. Check new
+  commits with `sh scripts/check-attribution.sh origin/dev HEAD` before pushing.
+  The check covers commit authors, co-author trailers and GitHub noreply
+  addresses. CI flags new credits on pull requests and after direct pushes.
+  Run the check locally before a signed push to catch a credit before it
+  enters published history.
 - Keep PRs focused; prefer small, reviewable diffs.
 - Match existing Go style (`gofmt`), package layout, and test patterns.
 - Add or update tests for behavioral changes.

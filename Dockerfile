@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM --platform=$BUILDPLATFORM golang:1.27.1-bookworm@sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -8,6 +8,8 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY cmd ./cmd
 COPY internal ./internal
+
+RUN install -d -m 0700 /out/state/skyfeed /out/state/skyfeed-agent
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -27,6 +29,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
+# New named volumes inherit these private, non-root-owned directories.
+COPY --from=build --chown=65532:65532 /out/state/ /var/lib/
 COPY --from=build /out/skyfeed /skyfeed
 COPY --from=build /out/skyfeed-agent /skyfeed-agent
 

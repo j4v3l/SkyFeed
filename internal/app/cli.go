@@ -36,7 +36,7 @@ func NewCLI(stdout, stderr io.Writer) CLI {
 		Stdout:    stdout,
 		Stderr:    stderr,
 		LookupEnv: os.LookupEnv,
-		ReadFile:  os.ReadFile,
+		ReadFile:  config.ReadTokenFile,
 	}
 }
 
@@ -46,6 +46,10 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
+	jsonMode := (args[0] == "doctor" || args[0] == "config" || args[0] == "source") && args[len(args)-1] == "--json"
+	if jsonMode {
+		args = args[:len(args)-1]
+	}
 	switch args[0] {
 	case "run":
 		if len(args) != 1 {
@@ -53,6 +57,12 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 			return ExitUsage
 		}
 		return cli.run(ctx)
+	case "doctor":
+		if len(args) != 1 {
+			cli.usage()
+			return ExitUsage
+		}
+		return cli.doctor(ctx, jsonMode)
 	case "healthcheck":
 		if len(args) != 1 {
 			cli.usage()
@@ -71,7 +81,7 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 			cli.usage()
 			return ExitUsage
 		}
-		return cli.configCheck()
+		return cli.configCheck(jsonMode)
 	case "migrate":
 		if len(args) != 1 {
 			cli.usage()
@@ -79,6 +89,17 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 		}
 		return cli.migrate(ctx)
 	case "backup":
+		if len(args) > 1 && args[1] == "verify" {
+			if len(args) < 3 || len(args) > 4 {
+				cli.usage()
+				return ExitUsage
+			}
+			workDir := ""
+			if len(args) == 4 {
+				workDir = args[3]
+			}
+			return cli.verifyBackup(ctx, args[2], workDir)
+		}
 		if len(args) != 2 {
 			cli.usage()
 			return ExitUsage
@@ -95,7 +116,7 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 			cli.usage()
 			return ExitUsage
 		}
-		return cli.sourceCheck(ctx)
+		return cli.sourceCheck(ctx, jsonMode)
 	case "commands":
 		if len(args) != 2 || args[1] != "sync" {
 			cli.usage()
@@ -108,9 +129,12 @@ func (cli CLI) Execute(ctx context.Context, args []string) int {
 	}
 }
 
-func (cli CLI) sourceCheck(ctx context.Context) int {
+func (cli CLI) sourceCheck(ctx context.Context, jsonMode bool) int {
 	cfg, err := config.LoadWith(cli.LookupEnv, cli.ReadFile)
 	if err != nil {
+		if jsonMode {
+			return cli.writeCheck("configuration", "invalid_configuration", ExitUsage)
+		}
 		_, _ = fmt.Fprintf(cli.Stderr, "configuration error: %v\n", err)
 		return ExitUsage
 	}
@@ -118,6 +142,9 @@ func (cli CLI) sourceCheck(ctx context.Context) int {
 	defer cancel()
 	upstreams, err := configureSources(cfg)
 	if err != nil {
+		if jsonMode {
+			return cli.writeCheck("source", "invalid_source_configuration", ExitUsage)
+		}
 		_, _ = fmt.Fprintf(cli.Stderr, "source configuration error: %v\n", err)
 		return ExitUsage
 	}
@@ -130,8 +157,14 @@ func (cli CLI) sourceCheck(ctx context.Context) int {
 		upstreams.Readsb.ProviderID(),
 	)
 	if err != nil {
+		if jsonMode {
+			return cli.writeCheck("source", "source_unavailable", ExitRuntime)
+		}
 		_, _ = fmt.Fprintf(cli.Stderr, "source check failed: %v\n", err)
 		return ExitRuntime
+	}
+	if jsonMode {
+		return cli.writeCheck("source", "ok", ExitSuccess)
 	}
 	_, _ = fmt.Fprintf(cli.Stdout, "source valid: aircraft=%d receiver_version=%s messages=%d", result.ReadsbAircraft, result.ReceiverVersion, result.Messages)
 	if len(result.AircraftCounts) > 1 {
@@ -272,10 +305,16 @@ func (cli CLI) run(ctx context.Context) int {
 	return ExitSuccess
 }
 
-func (cli CLI) configCheck() int {
+func (cli CLI) configCheck(jsonMode bool) int {
 	if _, err := config.LoadWith(cli.LookupEnv, cli.ReadFile); err != nil {
+		if jsonMode {
+			return cli.writeCheck("configuration", "invalid_configuration", ExitUsage)
+		}
 		_, _ = fmt.Fprintf(cli.Stderr, "configuration error: %v\n", err)
 		return ExitUsage
+	}
+	if jsonMode {
+		return cli.writeCheck("configuration", "ok", ExitSuccess)
 	}
 	_, _ = fmt.Fprintln(cli.Stdout, "configuration valid")
 	return ExitSuccess
@@ -297,5 +336,5 @@ func (cli CLI) healthcheck(ctx context.Context) int {
 }
 
 func (cli CLI) usage() {
-	_, _ = fmt.Fprintln(cli.Stderr, "usage: skyfeed <run|healthcheck|migrate|backup PATH|restore PATH|source check|commands sync|version|config check>")
+	_, _ = fmt.Fprintln(cli.Stderr, "usage: skyfeed <run|doctor [--json]|healthcheck|migrate|backup PATH|backup verify PATH [WORKDIR]|restore PATH|source check [--json]|commands sync|version|config check [--json]>")
 }

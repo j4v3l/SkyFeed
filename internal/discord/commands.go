@@ -2,12 +2,14 @@ package discord
 
 import (
 	"fmt"
+	"slices"
 
 	disgocord "github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/omit"
+	"github.com/j4v3l/SkyFeed/internal/config"
 )
 
-const CommandSchemaVersion = 16
+const CommandSchemaVersion = 22
 
 const LookupAircraftCommand = "Lookup aircraft"
 const DeleteMessageCommand = "Delete with SkyFeed"
@@ -17,10 +19,10 @@ const DeleteMessageCommand = "Delete with SkyFeed"
 // synchronization can remove the stale remote command without touching names
 // owned by another application feature.
 var ownedCommandNames = map[string]struct{}{
-	"status": {}, "nearby": {}, "aircraft": {}, "route": {}, "airport": {}, "squawk": {}, "emergency": {}, "traffic": {}, "top": {}, "privacy": {},
+	"status": {}, "nearby": {}, "aircraft": {}, "route": {}, "airport": {}, "squawk": {}, "emergency": {}, "traffic": {}, "radar": {}, "top": {}, "privacy": {},
 	"watch": {}, "alerts": {}, "reports": {}, "audit": {}, "feeder": {}, "settings": {}, "preferences": {}, "help": {},
 	"moderation": {}, "airline": {}, LookupAircraftCommand: {}, DeleteMessageCommand: {},
-	"feeders": {},
+	"feeders": {}, "dashboard": {}, "ask": {}, "diagnose": {},
 }
 
 // Discord command-picker visibility uses native permission bits only (not custom
@@ -35,7 +37,6 @@ var ownedCommandNames = map[string]struct{}{
 // DM use is still Admin-only at runtime.
 func DesiredCommands() []disgocord.ApplicationCommandCreate {
 	minRadius, maxRadius := 1.0, 250.0
-	minAltitude, maxAltitude := -2_000, 100_000
 	minLimit, maxLimit := 1, 25
 	operator := disgocord.Permissions(disgocord.PermissionManageGuild)
 	moderator := disgocord.Permissions(disgocord.PermissionModerateMembers)
@@ -43,17 +44,14 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 		disgocord.SlashCommandCreate{Name: "status", Description: "Show receiver, source, and SkyFeed health", Options: []disgocord.ApplicationCommandOption{feederOption()}},
 		disgocord.SlashCommandCreate{
 			Name: "nearby", Description: "Browse aircraft currently visible to this receiver",
+			Options: aircraftFilterOptions(),
+		},
+		disgocord.SlashCommandCreate{
+			Name: "dashboard", Description: "Manage your private aircraft view",
 			Options: []disgocord.ApplicationCommandOption{
-				disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Maximum receiver distance in nautical miles", MinValue: &minRadius, MaxValue: &maxRadius},
-				disgocord.ApplicationCommandOptionInt{Name: "altitude-min", Description: "Minimum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
-				disgocord.ApplicationCommandOptionInt{Name: "altitude-max", Description: "Maximum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
-				disgocord.ApplicationCommandOptionInt{Name: "limit", Description: "Number of aircraft per page", MinValue: &minLimit, MaxValue: &maxLimit},
-				disgocord.ApplicationCommandOptionString{Name: "sort", Description: "Aircraft ordering", Choices: []disgocord.ApplicationCommandOptionChoiceString{
-					{Name: "Distance", Value: "distance"}, {Name: "Altitude", Value: "altitude"}, {Name: "Callsign", Value: "callsign"},
-					{Name: "Ground speed", Value: "speed"}, {Name: "Messages", Value: "messages"},
-				}},
-				disgocord.ApplicationCommandOptionString{Name: "squawk", Description: "Filter by transponder code", MinLength: intPtr(4), MaxLength: intPtr(4)},
-				feederOption(),
+				disgocord.ApplicationCommandOptionSubCommand{Name: "show", Description: "Open your private aircraft dashboard"},
+				disgocord.ApplicationCommandOptionSubCommand{Name: "save", Description: "Replace your saved view. Omitted filters reset to defaults", Options: aircraftFilterOptions()},
+				disgocord.ApplicationCommandOptionSubCommand{Name: "reset", Description: "Clear your dashboard preferences without changing units or watches"},
 			},
 		},
 		disgocord.SlashCommandCreate{
@@ -64,16 +62,16 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 			},
 		},
 		disgocord.SlashCommandCreate{
-			Name: "route", Description: "Show the filed route for a visible aircraft",
+			Name: "route", Description: "Check the likely route and airport weather for a visible flight",
 			Options: []disgocord.ApplicationCommandOption{
 				disgocord.ApplicationCommandOptionString{Name: "flight", Description: "Visible aircraft callsign or ICAO", Required: true, Autocomplete: true},
 				feederOption(),
 			},
 		},
 		disgocord.SlashCommandCreate{
-			Name: "airport", Description: "Show airport weather, activity, and details",
+			Name: "airport", Description: "Check local weather privately or share a named airport's conditions and traffic",
 			Options: []disgocord.ApplicationCommandOption{
-				disgocord.ApplicationCommandOptionString{Name: "code", Description: "ICAO airport code", Required: true, Autocomplete: true},
+				disgocord.ApplicationCommandOptionString{Name: "code", Description: "Leave blank for local or search by ICAO, IATA or city", Autocomplete: true},
 				feederOption(),
 			},
 		},
@@ -92,8 +90,17 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 			},
 		},
 		disgocord.SlashCommandCreate{
-			Name: "traffic", Description: "Browse aircraft near the configured public airport center",
+			Name: "radar", Description: "Open a private radar map around your local airport or another airport",
 			Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "airport", Description: "Search by code or city, or leave blank for local", Autocomplete: true},
+				disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Range in nautical miles, from 1 to 250 (default 25)", MinValue: &minRadius, MaxValue: &maxRadius},
+				feederOption(),
+			},
+		},
+		disgocord.SlashCommandCreate{
+			Name: "traffic", Description: "See flights by distance from your local airport or another public airport",
+			Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "airport", Description: "Search by code or city, or leave blank for local", Autocomplete: true},
 				disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Maximum distance from the public airport area in nautical miles", MinValue: &minRadius, MaxValue: &maxRadius},
 				disgocord.ApplicationCommandOptionInt{Name: "limit", Description: "Number of aircraft per page", MinValue: &minLimit, MaxValue: &maxLimit},
 				feederOption(),
@@ -128,7 +135,13 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 			},
 		},
 		disgocord.SlashCommandCreate{Name: "privacy", Description: "Show how SkyFeed shares provider data in this server"},
-		disgocord.SlashCommandCreate{Name: "preferences", Description: "Configure your personal SkyFeed display", Options: []disgocord.ApplicationCommandOption{
+		disgocord.SlashCommandCreate{Name: "preferences", Description: "Configure your private views and personal watch notifications", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionSubCommand{Name: "quiet-hours", Description: "View your daily schedule, set a window for personal watches, or clear it", Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "start", Description: "Inclusive start in 24-hour HH:MM", MinLength: intPtr(5), MaxLength: intPtr(5)},
+				disgocord.ApplicationCommandOptionString{Name: "end", Description: "Exclusive end in 24-hour HH:MM. May cross midnight", MinLength: intPtr(5), MaxLength: intPtr(5)},
+				disgocord.ApplicationCommandOptionString{Name: "timezone", Description: "IANA time zone such as America/New_York (defaults to UTC)", MaxLength: intPtr(64)},
+				disgocord.ApplicationCommandOptionBool{Name: "clear", Description: "Remove your daily quiet hours"},
+			}},
 			disgocord.ApplicationCommandOptionSubCommand{Name: "units", Description: "Choose your preferred units", Options: []disgocord.ApplicationCommandOption{
 				disgocord.ApplicationCommandOptionString{Name: "system", Description: "Unit system", Required: true, Choices: unitChoices()},
 			}},
@@ -177,6 +190,41 @@ func DesiredCommands() []disgocord.ApplicationCommandCreate {
 	return commands
 }
 
+// CLI registration and the running gateway always project the same schema.
+// A disabled integration has no commands or extra gateway intents.
+func configuredCommands(cfg config.Discord) []disgocord.ApplicationCommandCreate {
+	commands := DesiredCommands()
+	if !cfg.DashboardLink {
+		for i, cmd := range commands {
+			if cmd.CommandName() == "settings" {
+				s := cmd.(disgocord.SlashCommandCreate)
+				s.Options = slices.DeleteFunc(s.Options, func(option disgocord.ApplicationCommandOption) bool {
+					group, ok := option.(disgocord.ApplicationCommandOptionSubCommandGroup)
+					return ok && group.Name == "dashboard"
+				})
+				commands[i] = s
+			}
+		}
+	}
+	if cfg.AssistantURL != "" {
+		for _, item := range []struct{ name, description, hint string }{
+			{"ask", "Ask the local assistant about nearby flights", "Your flight question"},
+			{"diagnose", "Check station health privately with the local assistant", "Your station health question"},
+		} {
+			cmd := disgocord.SlashCommandCreate{Name: item.name, Description: item.description,
+				IntegrationTypes: []disgocord.ApplicationIntegrationType{disgocord.ApplicationIntegrationTypeGuildInstall},
+				Contexts:         []disgocord.InteractionContextType{disgocord.InteractionContextTypeGuild},
+				Options:          []disgocord.ApplicationCommandOption{disgocord.ApplicationCommandOptionString{Name: "question", Description: item.hint, Required: true, MinLength: intPtr(1), MaxLength: intPtr(1000)}},
+			}
+			if item.name == "diagnose" {
+				cmd.DefaultMemberPermissions = omit.NewPtr(disgocord.Permissions(disgocord.PermissionManageGuild))
+			}
+			commands = append(commands, cmd)
+		}
+	}
+	return commands
+}
+
 func OwnedCommand(name string) bool {
 	_, ok := ownedCommandNames[name]
 	return ok
@@ -200,8 +248,31 @@ func validateDesiredCommands(commands []disgocord.ApplicationCommandCreate) erro
 	return nil
 }
 
+func aircraftFilterOptions() []disgocord.ApplicationCommandOption {
+	minRadius, maxRadius := 1.0, 250.0
+	minAltitude, maxAltitude := -2000, 100000
+	minLimit, maxLimit := 1, 25
+	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionFloat{Name: "radius-nm", Description: "Maximum receiver distance in nautical miles", MinValue: &minRadius, MaxValue: &maxRadius},
+		disgocord.ApplicationCommandOptionInt{Name: "altitude-min", Description: "Minimum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
+		disgocord.ApplicationCommandOptionInt{Name: "altitude-max", Description: "Maximum pressure altitude in feet", MinValue: &minAltitude, MaxValue: &maxAltitude},
+		disgocord.ApplicationCommandOptionInt{Name: "limit", Description: "Number of aircraft per page", MinValue: &minLimit, MaxValue: &maxLimit},
+		disgocord.ApplicationCommandOptionString{Name: "sort", Description: "Aircraft ordering", Choices: []disgocord.ApplicationCommandOptionChoiceString{
+			{Name: "Distance", Value: "distance"}, {Name: "Altitude", Value: "altitude"}, {Name: "Callsign", Value: "callsign"},
+			{Name: "Ground speed", Value: "speed"}, {Name: "Messages", Value: "messages"}, {Name: "Signal", Value: "signal"},
+		}},
+		disgocord.ApplicationCommandOptionString{Name: "squawk", Description: "Filter by transponder code", MinLength: intPtr(4), MaxLength: intPtr(4)},
+		feederOption(),
+	}
+}
+
 func watchOptions() []disgocord.ApplicationCommandOption {
 	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionSubCommand{Name: "preview", Description: "Try a personal watch on live aircraft without saving it or sending alerts", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionString{Name: "kind", Description: "Rule type", Required: true, Choices: ruleKindChoices()},
+			disgocord.ApplicationCommandOptionString{Name: "value", Description: "Normalized rule value", Required: true, MinLength: intPtr(1), MaxLength: intPtr(64)},
+			feederOption(),
+		}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add a watch rule", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "kind", Description: "Rule type", Required: true, Choices: ruleKindChoices()},
 			disgocord.ApplicationCommandOptionString{Name: "value", Description: "Normalized rule value", Required: true, MinLength: intPtr(1), MaxLength: intPtr(64)},
@@ -233,6 +304,11 @@ func alertsOptions() []disgocord.ApplicationCommandOption {
 
 func reportOptions() []disgocord.ApplicationCommandOption {
 	return []disgocord.ApplicationCommandOption{
+		disgocord.ApplicationCommandOptionSubCommand{Name: "compare", Description: "Compare the last two completed UTC hours, days or weeks privately", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionString{Name: "period", Description: "Completed periods to compare", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
+				{Name: "Hours", Value: "1h"}, {Name: "Days", Value: "24h"}, {Name: "Weeks (Monday to Sunday)", Value: "168h"},
+			}}, feederOption(),
+		}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "generate", Description: "Generate a bounded period report", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "period", Description: "Report period", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
 				{Name: "Last hour", Value: "1h"}, {Name: "Last day", Value: "24h"}, {Name: "Last 7 days", Value: "168h"},
@@ -264,6 +340,7 @@ func feederAdminOptions() []disgocord.ApplicationCommandOption {
 	}
 	return []disgocord.ApplicationCommandOption{
 		disgocord.ApplicationCommandOptionSubCommand{Name: "list", Description: "List approved public feeder summaries"},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "reliability", Description: "Privately review feeder uptime, delivery gaps and recovery times as an admin"},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "show", Description: "Show one approved feeder", Options: []disgocord.ApplicationCommandOption{id()}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "invite", Description: "Create a private 15-minute agent invitation", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "name", Description: "Public display name", Required: true, MinLength: intPtr(1), MaxLength: intPtr(80)},
@@ -293,16 +370,37 @@ func feederAdminOptions() []disgocord.ApplicationCommandOption {
 	}
 }
 
+func destinationOption(purposes []string) disgocord.ApplicationCommandOptionString {
+	option := disgocord.ApplicationCommandOptionString{Name: "purpose", Description: "Destination purpose", Required: true}
+	for _, p := range purposes {
+		option.Choices = append(option.Choices, disgocord.ApplicationCommandOptionChoiceString{Name: settingNames[p], Value: p})
+	}
+	return option
+}
+
 func settingsOptions() []disgocord.ApplicationCommandOption {
 	return []disgocord.ApplicationCommandOption{
 		disgocord.ApplicationCommandOptionSubCommand{Name: "units", Description: "Set the server default units", Options: []disgocord.ApplicationCommandOption{
 			disgocord.ApplicationCommandOptionString{Name: "system", Description: "Default unit system", Required: true, Choices: unitChoices()},
 		}},
-		disgocord.ApplicationCommandOptionSubCommand{Name: "channels", Description: "Configure a durable channel binding", Options: []disgocord.ApplicationCommandOption{
-			disgocord.ApplicationCommandOptionString{Name: "purpose", Description: "Channel purpose", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
-				{Name: "Live dashboard", Value: "live"}, {Name: "Alerts", Value: "alerts"}, {Name: "Emergencies", Value: "emergencies"}, {Name: "Interesting aircraft", Value: "interesting"}, {Name: "High-interest aircraft", Value: "high-interest"}, {Name: "Reports", Value: "reports"}, {Name: "Administration", Value: "admin"}, {Name: "Moderation log", Value: "moderation"},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "channels", Description: "Set where SkyFeed delivers messages", Options: []disgocord.ApplicationCommandOption{
+			destinationOption(channelPurposes),
+			disgocord.ApplicationCommandOptionChannel{Name: "channel", Description: "Discord channel", Required: true, ChannelTypes: []disgocord.ChannelType{disgocord.ChannelTypeGuildText, disgocord.ChannelTypeGuildNews}},
+		}},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "clear-channel", Description: "Review removing a channel binding without deleting any Discord messages", Options: []disgocord.ApplicationCommandOption{destinationOption(channelPurposes)}},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "layout", Description: "Select the layout of the shared live message", Options: []disgocord.ApplicationCommandOption{
+			disgocord.ApplicationCommandOptionString{Name: "style", Description: "Layout", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
+				{Name: "Standard · traffic, weather, movements and coverage", Value: "standard"}, {Name: "Compact · traffic, emergencies and weather", Value: "compact"},
 			}},
-			disgocord.ApplicationCommandOptionChannel{Name: "channel", Description: "Discord channel", Required: true},
+		}},
+		disgocord.ApplicationCommandOptionSubCommandGroup{Name: "dashboard", Description: "Manage a private link to the station dashboard", Options: []disgocord.ApplicationCommandOptionSubCommand{
+			{Name: "link", Description: "Review a one-time station link privately", Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "code", Description: "One-time code shown on the station", Required: true, MinLength: intPtr(16), MaxLength: intPtr(16)},
+			}},
+			{Name: "approve", Description: "Check a reviewed access change privately", Options: []disgocord.ApplicationCommandOption{
+				disgocord.ApplicationCommandOptionString{Name: "request", Description: "Review ID displayed on the station", Required: true, MinLength: intPtr(16), MaxLength: intPtr(64)},
+			}},
+			{Name: "unlink", Description: "Revoke your station dashboard links immediately"},
 		}},
 		disgocord.ApplicationCommandOptionSubCommandGroup{Name: "roles", Description: "Bind existing roles to SkyFeed access tiers", Options: []disgocord.ApplicationCommandOptionSubCommand{
 			{Name: "bind", Description: "Bind an existing role to an access tier", Options: []disgocord.ApplicationCommandOption{
@@ -314,11 +412,7 @@ func settingsOptions() []disgocord.ApplicationCommandOption {
 			}},
 			{Name: "list", Description: "List configured access-tier roles"},
 		}},
-		disgocord.ApplicationCommandOptionSubCommand{Name: "test", Description: "Test a configured destination", Options: []disgocord.ApplicationCommandOption{
-			disgocord.ApplicationCommandOptionString{Name: "purpose", Description: "Destination purpose", Required: true, Choices: []disgocord.ApplicationCommandOptionChoiceString{
-				{Name: "Alerts", Value: "alerts"}, {Name: "Emergencies", Value: "emergencies"}, {Name: "Interesting aircraft", Value: "interesting"}, {Name: "High-interest aircraft", Value: "high-interest"}, {Name: "Reports", Value: "reports"}, {Name: "Administration", Value: "admin"},
-			}},
-		}},
+		disgocord.ApplicationCommandOptionSubCommand{Name: "test", Description: "Review and confirm one test message", Options: []disgocord.ApplicationCommandOption{destinationOption(testPurposes)}},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "pause-alerts", Description: "Temporarily pause all non-emergency alert delivery"},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "resume-alerts", Description: "Resume alert delivery after a pause"},
 		disgocord.ApplicationCommandOptionSubCommand{Name: "mute-squawk", Description: "Mute alert delivery for a squawk code", Options: []disgocord.ApplicationCommandOption{
@@ -360,7 +454,7 @@ func moderationOptions() []disgocord.ApplicationCommandOption {
 			disgocord.ApplicationCommandOptionString{Name: "message", Description: "Discord message link or message ID", Required: true, MinLength: intPtr(1), MaxLength: intPtr(200)},
 			reasonOption(),
 			disgocord.ApplicationCommandOptionChannel{Name: "channel", Description: "Optional channel when using a raw message ID", ChannelTypes: []disgocord.ChannelType{
-				disgocord.ChannelTypeGuildText, disgocord.ChannelTypeGuildNews, disgocord.ChannelTypeGuildVoice,
+				disgocord.ChannelTypeGuildText, disgocord.ChannelTypeGuildVoice, disgocord.ChannelTypeGuildNews,
 				disgocord.ChannelTypeGuildNewsThread, disgocord.ChannelTypeGuildPublicThread, disgocord.ChannelTypeGuildPrivateThread,
 			}},
 		}},
@@ -420,7 +514,11 @@ func validateCommandInstallScope(command disgocord.ApplicationCommandCreate) err
 		if len(typed.IntegrationTypes) != 1 || typed.IntegrationTypes[0] != disgocord.ApplicationIntegrationTypeGuildInstall {
 			return fmt.Errorf("command %q must allow guild installation only", name)
 		}
-		if !guildAndBotDMContexts(typed.Contexts) {
+		if name == "ask" || name == "diagnose" {
+			if len(typed.Contexts) != 1 || typed.Contexts[0] != disgocord.InteractionContextTypeGuild {
+				return fmt.Errorf("assistant command %q must be guild only", name)
+			}
+		} else if !guildAndBotDMContexts(typed.Contexts) {
 			return fmt.Errorf("command %q must allow guild and bot DM interaction contexts only", name)
 		}
 	case disgocord.MessageCommandCreate:

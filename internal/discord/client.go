@@ -22,6 +22,7 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/discord/render"
 	"github.com/j4v3l/SkyFeed/internal/domain"
 	"github.com/j4v3l/SkyFeed/internal/report"
+	"github.com/j4v3l/SkyFeed/internal/rules"
 	"github.com/j4v3l/SkyFeed/internal/storage"
 )
 
@@ -35,6 +36,8 @@ type GatewayService struct {
 	repository               storage.Repository
 	outbound                 *OutboundScheduler
 	client                   atomic.Pointer[bot.Client]
+	gatewayState             atomic.Pointer[string]
+	heartbeat                atomic.Pointer[time.Time]
 	dashboardInterval        time.Duration
 	flightLeadersInterval    time.Duration
 	reportInterval           time.Duration
@@ -49,7 +52,12 @@ func NewGatewayService(cfg config.Discord, router *Router, logger *slog.Logger, 
 	if onReady == nil {
 		onReady = func(bool) {}
 	}
-	return &GatewayService{config: cfg, router: router, logger: logger, onReady: onReady, outbound: NewOutboundScheduler(64, 128, 256, 32), reportInterval: time.Minute, lastDelivered: make(map[string]time.Time)}
+	service := &GatewayService{config: cfg, router: router, logger: logger, onReady: onReady, outbound: NewOutboundScheduler(64, 128, 256, 32), reportInterval: time.Minute, lastDelivered: make(map[string]time.Time)}
+	if router != nil {
+		router.checkDestination = service.checkDestination
+		router.assistant = newAssistant(cfg)
+	}
+	return service
 }
 
 func RegisterCommands(ctx context.Context, cfg config.Discord, logger *slog.Logger) (RegistrationStats, error) {
@@ -66,7 +74,7 @@ func RegisterCommands(ctx context.Context, cfg config.Discord, logger *slog.Logg
 		return RegistrationStats{}, errors.New("discord token application ID does not match configured application ID")
 	}
 	if cfg.GlobalCommands {
-		stats, err := SyncGlobalCommands(ctx, client.Rest, client.ApplicationID)
+		stats, err := SyncGlobalCommands(ctx, client.Rest, client.ApplicationID, configuredCommands(cfg))
 		if err != nil {
 			return RegistrationStats{}, err
 		}
@@ -77,7 +85,7 @@ func RegisterCommands(ctx context.Context, cfg config.Discord, logger *slog.Logg
 		}
 		return stats, nil
 	}
-	return SyncGuildCommands(ctx, client.Rest, client.ApplicationID, snowflake.ID(cfg.GuildID))
+	return SyncGuildCommands(ctx, client.Rest, client.ApplicationID, snowflake.ID(cfg.GuildID), configuredCommands(cfg))
 }
 
 func (service *GatewayService) SetRepository(repository storage.Repository) {
@@ -146,33 +154,33 @@ func (service *GatewayService) SubmitAlert(ctx context.Context, alert domain.Ale
 	})
 }
 
-func (service *GatewayService) SubmitDestinationTest(ctx context.Context, guildID uint64, purpose string) error {
-	switch purpose {
-	case "alerts", "emergencies", "interesting", "high-interest", "reports", "admin":
-	default:
-		return errors.New("unsupported destination purpose")
-	}
-	return service.outbound.Enqueue(ctx, OutboundJob{
-		Key: fmt.Sprintf("test:%d:%s", guildID, purpose), Priority: PriorityInteraction,
-		Run: func(jobContext context.Context) error {
-			return service.sendDestinationTest(jobContext, guildID, purpose)
-		},
-	})
-}
-
 func (service *GatewayService) Run(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
+	intents := gateway.IntentsNone
+	if service.router.assistant != nil {
+		intents = gateway.IntentGuildMessages
+	}
+	closed := make(chan struct{}, 1)
 	client, err := disgo.New(service.config.Token.Reveal(),
 		bot.WithLogger(service.logger.With("component", "discord")),
-		bot.WithGatewayConfigOpts(gateway.WithIntents(gateway.IntentsNone)),
+		bot.WithGatewayConfigOpts(gateway.WithIntents(intents),
+			gateway.WithCloseHandler(func(gateway.Gateway, error, bool) {
+				select {
+				case closed <- struct{}{}:
+				default:
+				}
+			})),
 		bot.WithEventListenerFunc(service.commandEvent),
+		bot.WithEventListenerFunc(service.assistantMentionEvent),
 		bot.WithEventListenerFunc(service.componentEvent),
 		bot.WithEventListenerFunc(service.autocompleteEvent),
 		bot.WithEventListenerFunc(service.modalEvent),
-		bot.WithEventListenerFunc(func(*events.Ready) { service.onReady(true) }),
-		bot.WithEventListenerFunc(func(*events.Resumed) { service.onReady(true) }),
+		bot.WithEventListenerFunc(func(event *events.HeartbeatAck) {
+			at := event.NewHeartbeat.UTC()
+			service.heartbeat.Store(&at)
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("create Discord client: %w", err)
@@ -180,7 +188,7 @@ func (service *GatewayService) Run(ctx context.Context) error {
 	service.client.Store(client)
 	defer func() {
 		service.client.Store(nil)
-		service.onReady(false)
+		service.setGatewayState("disconnected")
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		client.Close(shutdownContext)
@@ -190,7 +198,7 @@ func (service *GatewayService) Run(ctx context.Context) error {
 	}
 	var stats RegistrationStats
 	if service.config.GlobalCommands {
-		stats, err = SyncGlobalCommands(ctx, client.Rest, client.ApplicationID)
+		stats, err = SyncGlobalCommands(ctx, client.Rest, client.ApplicationID, configuredCommands(service.config))
 		if err != nil {
 			return err
 		}
@@ -203,7 +211,7 @@ func (service *GatewayService) Run(ctx context.Context) error {
 			}
 		}
 	} else {
-		stats, err = SyncGuildCommands(ctx, client.Rest, client.ApplicationID, snowflake.ID(service.config.GuildID))
+		stats, err = SyncGuildCommands(ctx, client.Rest, client.ApplicationID, snowflake.ID(service.config.GuildID), configuredCommands(service.config))
 		if err != nil {
 			return err
 		}
@@ -216,40 +224,18 @@ func (service *GatewayService) Run(ctx context.Context) error {
 	if err := client.OpenGateway(ctx); err != nil {
 		return fmt.Errorf("open Discord Gateway: %w", err)
 	}
-	outboundDone := make(chan error, 1)
-	go func() { outboundDone <- service.outbound.Run(ctx) }()
-	dashboardDone := make(chan struct{})
-	go func() {
-		service.runDashboard(ctx)
-		close(dashboardDone)
-	}()
-	reportsDone := make(chan struct{})
-	go func() {
-		service.runReportScheduler(ctx)
-		close(reportsDone)
-	}()
-	leadersDone := make(chan struct{})
-	go func() {
-		service.runFlightLeaders(ctx)
-		close(leadersDone)
-	}()
-	digestDone := make(chan struct{})
-	go func() {
-		service.runAdminDigestScheduler(ctx)
-		close(digestDone)
-	}()
-	moderationDone := make(chan struct{})
-	go func() {
-		service.runModerationMaintenance(ctx)
-		close(moderationDone)
-	}()
-	<-ctx.Done()
-	err = <-outboundDone
-	<-dashboardDone
-	<-reportsDone
-	<-leadersDone
-	<-digestDone
-	<-moderationDone
+	workersCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var workers sync.WaitGroup
+	workers.Go(func() { _ = service.outbound.Run(workersCtx) })
+	for _, run := range []func(context.Context){service.runDashboard, service.runReportScheduler, service.runFlightLeaders, service.runAdminDigestScheduler, service.runModerationMaintenance} {
+		workers.Go(func() { run(workersCtx) })
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	err = service.monitorGateway(ctx, client.Gateway.Status, ticker.C, closed)
+	cancel()
+	workers.Wait()
 	return err
 }
 
@@ -319,7 +305,7 @@ func (service *GatewayService) updateFlightLeadersWithREST(ctx context.Context, 
 	if settings, settingsErr := service.repository.GuildSettings(ctx, service.config.GuildID); settingsErr == nil {
 		units = domain.NormalizeUnitSystem(settings.Units)
 	}
-	message := render.SafeMessage(render.FlightLeaders(snapshot, report.SelectLiveLeaders(snapshot, now), units, now), false)
+	message := boardControls(render.SafeMessage(render.FlightLeaders(snapshot, report.SelectLiveLeaders(snapshot, now), units, now), false), "flight-leaders")
 	binding, found, err := service.repository.MessageBinding(ctx, service.config.GuildID, "flight-leaders")
 	if err != nil {
 		return err
@@ -658,34 +644,19 @@ func (service *GatewayService) sendScheduledReport(ctx context.Context, schedule
 	message := render.SafeMessage(render.ReportWithUnits(summary, units), false).
 		WithNonce(boundedNonce(fmt.Sprintf("skyfeed-report-%d-%d", schedule.ID, reportPeriodStart(schedule.Cadence, now).Unix()))).
 		WithEnforceNonce(true)
+	// A report can be disabled or removed after being queued. Recheck the
+	// exact schedule immediately before delivery, including on retries.
+	current, found, err := service.repository.ReportByID(ctx, schedule.GuildID, schedule.ID)
+	if err != nil {
+		return err
+	}
+	if !found || !current.Enabled || current.Cadence != schedule.Cadence || current.Destination != schedule.Destination || !reportDue(current, now) {
+		return nil
+	}
 	if _, err := client.Rest.CreateMessage(snowflake.ID(schedule.Destination), message, rest.WithCtx(ctx)); err != nil {
 		return err
 	}
 	return service.repository.MarkReportScheduleRun(ctx, schedule.ID, schedule.GuildID, now)
-}
-
-func (service *GatewayService) sendDestinationTest(ctx context.Context, guildID uint64, purpose string) error {
-	client := service.client.Load()
-	if client == nil || service.repository == nil {
-		return errors.New("discord test delivery is not ready")
-	}
-	bindings, err := service.repository.ChannelBindings(ctx, guildID)
-	if err != nil {
-		return err
-	}
-	var destination uint64
-	for _, binding := range bindings {
-		if binding.Purpose == purpose {
-			destination = binding.ChannelID
-			break
-		}
-	}
-	if destination == 0 {
-		return fmt.Errorf("no %s channel is configured", purpose)
-	}
-	message := render.SafeMessage(render.DestinationTest(purpose), false)
-	_, err = client.Rest.CreateMessage(snowflake.ID(destination), message, rest.WithCtx(ctx))
-	return err
 }
 
 func (service *GatewayService) updateDashboard(ctx context.Context) error {
@@ -708,29 +679,31 @@ func (service *GatewayService) updateDashboard(ctx context.Context) error {
 	if channel == 0 {
 		return nil
 	}
+	compact := false
 	units := domain.DefaultUnitSystem
 	if settings, settingsErr := service.repository.GuildSettings(ctx, guildID); settingsErr == nil {
 		units = domain.NormalizeUnitSystem(settings.Units)
+		compact = settings.LiveLayout == "compact"
 	}
 	now := time.Now()
 	snapshot := service.router.snapshots.Current()
-	embed := render.StatusWithUnits(snapshot, time.Since(service.router.startedAt), now, service.router.enrichment != nil, units)
-	if airportCode := strings.ToUpper(strings.TrimSpace(service.router.privacy.PublicAirportCode)); airportCode != "" {
-		weather := service.router.lookupWeatherView(airportCode)
-		if snapshot != nil && snapshot.FeederID == domain.FeederAll && len(snapshot.Feeders) > 1 {
-			embed = render.WithAirportWeather(embed, airportCode, weather, units, now)
-		} else {
-			activity := domain.AirportActivity{}
-			if service.router.activity != nil {
-				activity = service.router.activity.Activity()
-				if scoped, ok := service.router.activity.(FeederAirportActivityProvider); ok {
-					activity = scoped.ActivityFor(domain.FeederLocal)
-				}
+	airport := service.router.referenceAirport(domain.FeederLocal)
+	var weather render.WeatherView
+	var activity domain.AirportActivity
+	if airport.ICAO != "" {
+		weather = service.router.lookupWeatherViewAt(airport.ICAO, service.router.weatherStation(domain.FeederLocal, airport.ICAO))
+		if service.router.activity != nil && (snapshot == nil || len(snapshot.Feeders) <= 1) {
+			activity = service.router.activity.Activity()
+			if scoped, ok := service.router.activity.(FeederAirportActivityProvider); ok {
+				activity = scoped.ActivityFor(domain.FeederLocal)
 			}
-			embed = render.WithAirportUpdate(embed, airportCode, weather, activity, units, now)
 		}
 	}
-	if snapshot != nil && snapshot.FeederID == domain.FeederAll && len(snapshot.Feeders) > 1 {
+	embed := render.LiveBoard(snapshot, airport, weather, activity, units, now)
+	if compact {
+		embed = render.CompactLiveBoard(embed)
+	}
+	if !compact && snapshot != nil && snapshot.FeederID == domain.FeederAll && len(snapshot.Feeders) > 1 {
 		if scoped, ok := service.router.activity.(FeederAirportActivityProvider); ok {
 			views := make([]render.CommunityActivityView, 0, len(snapshot.Feeders))
 			for _, feeder := range snapshot.Feeders {
@@ -742,7 +715,7 @@ func (service *GatewayService) updateDashboard(ctx context.Context) error {
 			embed = render.WithCommunityActivity(embed, views, now)
 		}
 	}
-	message := render.SafeMessage(embed, false)
+	message := boardControls(render.SafeMessage(embed, false), "dashboard")
 	binding, found, err := service.repository.MessageBinding(ctx, guildID, "dashboard")
 	if err != nil {
 		return err
@@ -778,25 +751,28 @@ func (service *GatewayService) sendAlert(ctx context.Context, alert domain.Alert
 	if client == nil || service.repository == nil {
 		return errors.New("discord alert delivery is not ready")
 	}
-	settings, err := service.repository.GuildSettings(ctx, alert.GuildID)
-	if err == nil {
-		if settings.AlertsPaused && alert.Priority != domain.AlertEmergency {
-			return nil
+	if alert.Priority != domain.AlertEmergency && alert.RuleID > 0 {
+		rule, found, err := service.repository.VisibleWatchRule(ctx, alert.GuildID, alert.UserID, alert.RuleID)
+		if err != nil {
+			return err
 		}
-		muted := mutedSquawkSet(settings.MutedSquawks)
-		if len(muted) > 0 {
-			if _, ok := muted[extractAlertSquawk(alert)]; ok && alert.Priority != domain.AlertEmergency {
-				return nil
-			}
-			// Still allow emergencies unless the mute is specifically for that emergency squawk and operator muted it intentionally.
-			if alert.Priority == domain.AlertEmergency {
-				if code := extractAlertSquawk(alert); code != "" {
-					if _, ok := muted[code]; ok {
-						return nil
-					}
-				}
-			}
+		if !found || !rules.CurrentWatchAlert(rule, alert) {
+			return errSuppressed
 		}
+	}
+	policy, err := resolveAlertPolicy(ctx, service.repository, alert)
+	if err != nil {
+		return err
+	}
+	if policy.suppressed() {
+		return errSuppressed
+	}
+	if policy.destination == 0 {
+		return fmt.Errorf("no %s channel is configured", policy.purpose)
+	}
+	cooldownKey := policy.category + ":" + alert.ConditionFingerprint + ":" + alert.AircraftICAO
+	if policy.cooldown > 0 && service.inCooldown(cooldownKey, alert.ObservedAt, policy.cooldown) {
+		return errSuppressed
 	}
 	if service.router != nil && service.router.routes != nil && alert.RouteSummary == "" {
 		callsign := strings.ToUpper(strings.TrimSpace(alert.Callsign))
@@ -806,48 +782,14 @@ func (service *GatewayService) sendAlert(ctx context.Context, alert domain.Alert
 			}
 		}
 	}
-	bindings, err := service.repository.ChannelBindings(ctx, alert.GuildID)
-	if err != nil {
-		return err
-	}
-	purpose, category := alertDestination(alert)
-	destination, purpose := boundAlertDestination(bindings, purpose)
-	configs, err := service.repository.AlertConfigs(ctx, alert.GuildID)
-	if err != nil {
-		return err
-	}
-	cooldown := time.Duration(0)
-	for _, configured := range configs {
-		if configured.Category != category {
-			continue
-		}
-		if !configured.Enabled {
-			return nil
-		}
-		if configured.Destination != 0 {
-			destination = configured.Destination
-		}
-		cooldown = configured.Cooldown
-		break
-	}
-	if destination == 0 {
-		return fmt.Errorf("no %s channel is configured", purpose)
-	}
-	cooldownKey := category + ":" + alert.ConditionFingerprint + ":" + alert.AircraftICAO
-	if alert.Priority != domain.AlertEmergency && cooldown > 0 && service.inCooldown(cooldownKey, alert.ObservedAt, cooldown) {
-		return nil
-	}
-	units := domain.DefaultUnitSystem
-	if settings, settingsErr := service.repository.GuildSettings(ctx, alert.GuildID); settingsErr == nil {
-		units = domain.NormalizeUnitSystem(settings.Units)
-	}
+	units := policy.units
 	message := render.SafeMessage(render.AlertWithUnits(alert, units), false)
 	if alert.Type == domain.RuleInteresting {
 		message = render.InterestingAlertMessageWithUnits(alert, units, false)
 	}
 	message = message.WithNonce(boundedNonce(alert.ID)).WithEnforceNonce(true)
-	_, err = client.Rest.CreateMessage(snowflake.ID(destination), message, rest.WithCtx(ctx))
-	if err == nil && alert.Priority != domain.AlertEmergency && cooldown > 0 {
+	_, err = client.Rest.CreateMessage(snowflake.ID(policy.destination), message, rest.WithCtx(ctx))
+	if err == nil && policy.cooldown > 0 {
 		service.markDelivered(cooldownKey, alert.ObservedAt)
 	}
 	return err
@@ -889,25 +831,6 @@ func alertDestination(alert domain.Alert) (purpose, category string) {
 	return purpose, category
 }
 
-func extractAlertSquawk(alert domain.Alert) string {
-	if alert.Type == domain.RuleSquawk {
-		parts := strings.Split(alert.ConditionFingerprint, ":")
-		if len(parts) > 0 {
-			code := parts[len(parts)-1]
-			if squawkPattern.MatchString(code) {
-				return code
-			}
-		}
-	}
-	if strings.HasPrefix(alert.ConditionFingerprint, "emergency:") {
-		parts := strings.Split(alert.ConditionFingerprint, ":")
-		if len(parts) >= 2 && squawkPattern.MatchString(parts[1]) {
-			return parts[1]
-		}
-	}
-	return ""
-}
-
 func boundedNonce(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return fmt.Sprintf("%x", digest[:12])
@@ -947,6 +870,9 @@ func (service *GatewayService) markDelivered(key string, now time.Time) {
 func (service *GatewayService) commandEvent(event *events.ApplicationCommandInteractionCreate) {
 	started := time.Now()
 	request, commandName := service.applicationCommandRequest(event)
+	if (request.Name == "ask" || request.Name == "diagnose") && service.router.assistantLimits.duplicate("interaction:"+event.ID().String(), started) {
+		return
+	}
 	responseOnce := &sync.Once{}
 	beforeResponse := func() { responseOnce.Do(func() { service.observeInteractionHandler(started) }) }
 	responder := eventResponder{create: event.CreateMessage, modal: event.Modal, beforeResponse: beforeResponse}
@@ -964,10 +890,7 @@ func (service *GatewayService) commandEvent(event *events.ApplicationCommandInte
 		}
 		service.observeInteraction(started)
 		observed = true
-		updateResponse := func(update disgocord.MessageUpdate, opts ...rest.RequestOpt) error {
-			_, err := event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), update, opts...)
-			return err
-		}
+		updateResponse := deferredEditor(event.Client().Rest, event.ApplicationID(), event.Token())
 		responder.create = func(message disgocord.MessageCreate, opts ...rest.RequestOpt) error {
 			return updateResponse(messageUpdate(message), opts...)
 		}
@@ -998,11 +921,64 @@ func (service *GatewayService) applicationCommandRequest(event *events.Applicati
 	return commandRequest(event.ApplicationCommandInteraction, data), data.CommandName()
 }
 
+type componentResponseMode uint8
+
+const (
+	respondDirectly componentResponseMode = iota
+	deferPrivateReply
+	deferComponentEdit
+)
+
+func (router *Router) componentResponse(request ComponentRequest) componentResponseMode {
+	id, action, err := ParseCustomID(request.CustomID)
+	if err != nil {
+		return respondDirectly
+	}
+	if action == "control-confirm" || action == "control-cancel" {
+		return deferPrivateReply
+	}
+	// Opening a modal must be the first response, including in admin DMs.
+	if action == "find-airport" || (action == "airport" && len(request.Values) == 1 && request.Values[0] == "search") {
+		return respondDirectly
+	}
+	if action == "watch" || (action == "aircraft-actions" && len(request.Values) == 1 && request.Values[0] == "watch") {
+		return respondDirectly
+	}
+	if opensPrivateView(action) || action == "set-units" || action == "airport" || action == "route" || action == "track" || action == "aircraft-actions" {
+		return deferPrivateReply
+	}
+	// Only the owner may edit the original response. Leave the actual
+	// permission check (including the DM admin check) in HandleComponent.
+	session, err := router.sessions.Get(id, request.UserID, router.resolveGuildID(request.GuildID), request.ChannelID)
+	if err != nil {
+		if request.GuildID == 0 {
+			return deferPrivateReply
+		}
+		return respondDirectly
+	}
+	if request.GuildID == 0 {
+		return deferComponentEdit
+	}
+	switch action {
+	case "moderate-confirm", "delete-confirm", "watch-confirm":
+		return deferComponentEdit
+	case "zoom-in", "zoom-out", "traffic-filter":
+		if session.View == "radar" {
+			return deferComponentEdit
+		}
+	case "refresh", "airport-actions", "overview", "details", "weather-details", "airport-activity":
+		if session.View == "airport" || session.View == "aircraft" || session.View == "radar" {
+			return deferComponentEdit
+		}
+	}
+	return respondDirectly
+}
+
 func (service *GatewayService) componentEvent(event *events.ComponentInteractionCreate) {
 	started := time.Now()
 	responseOnce := &sync.Once{}
 	beforeResponse := func() { responseOnce.Do(func() { service.observeInteractionHandler(started) }) }
-	request := ComponentRequest{CustomID: event.Data.CustomID(), UserID: uint64(event.User().ID), GuildID: guildID(event.GuildID()), ChannelID: channelID(event.Channel())}
+	request := ComponentRequest{MessageID: uint64(event.Message.ID), CustomID: event.Data.CustomID(), UserID: uint64(event.User().ID), GuildID: guildID(event.GuildID()), ChannelID: channelID(event.Channel())}
 	if member := event.Member(); member != nil {
 		request.Permissions = member.Permissions
 		request.Administrator = member.Permissions.Has(disgocord.PermissionAdministrator)
@@ -1015,8 +991,8 @@ func (service *GatewayService) componentEvent(event *events.ComponentInteraction
 		request.Values = append([]string(nil), data.Values...)
 	}
 	responder := eventResponder{create: event.CreateMessage, update: event.UpdateMessage, modal: event.Modal, beforeResponse: beforeResponse}
-	_, action, parseErr := ParseCustomID(request.CustomID)
-	if parseErr == nil && (action == "moderate-confirm" || action == "delete-confirm") {
+	switch service.router.componentResponse(request) {
+	case deferComponentEdit:
 		beforeResponse()
 		if err := event.DeferUpdateMessage(); err != nil {
 			service.logInteractionError("component_defer", request.CustomID, err)
@@ -1024,15 +1000,14 @@ func (service *GatewayService) componentEvent(event *events.ComponentInteraction
 			return
 		}
 		service.observeInteraction(started)
-		updateResponse := func(update disgocord.MessageUpdate, opts ...rest.RequestOpt) error {
-			_, err := event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), update, opts...)
+		responder.update = deferredEditor(event.Client().Rest, event.ApplicationID(), event.Token())
+		// A session can expire or be consumed after the initial ownership
+		// check. In that case a rejection must not overwrite the shared card.
+		responder.create = func(message disgocord.MessageCreate, opts ...rest.RequestOpt) error {
+			_, err := event.Client().Rest.CreateFollowupMessage(event.ApplicationID(), event.Token(), message.WithEphemeral(true), opts...)
 			return err
 		}
-		responder.update = updateResponse
-		responder.create = func(message disgocord.MessageCreate, opts ...rest.RequestOpt) error {
-			return updateResponse(messageUpdate(message), opts...)
-		}
-	} else if request.GuildID == 0 {
+	case deferPrivateReply:
 		beforeResponse()
 		if err := event.DeferCreateMessage(true); err != nil {
 			service.logInteractionError("component_defer", request.CustomID, err)
@@ -1040,15 +1015,12 @@ func (service *GatewayService) componentEvent(event *events.ComponentInteraction
 			return
 		}
 		service.observeInteraction(started)
-		updateResponse := func(update disgocord.MessageUpdate, opts ...rest.RequestOpt) error {
-			_, err := event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), update, opts...)
-			return err
-		}
+		updateResponse := deferredEditor(event.Client().Rest, event.ApplicationID(), event.Token())
 		responder.update = updateResponse
 		responder.create = func(message disgocord.MessageCreate, opts ...rest.RequestOpt) error {
 			return updateResponse(messageUpdate(message), opts...)
 		}
-	} else {
+	default:
 		defer service.observeInteraction(started)
 	}
 	if err := service.router.HandleComponent(request, responder); err != nil {
@@ -1066,7 +1038,7 @@ func (service *GatewayService) autocompleteEvent(event *events.AutocompleteInter
 		option = focused.Name
 	}
 	responder := eventResponder{autocomplete: event.AutocompleteResult, beforeResponse: func() { service.observeInteractionHandler(started) }}
-	request := AutocompleteRequest{Name: event.Data.CommandName, Option: option, Query: query, UserID: uint64(event.User().ID), GuildID: guildID(event.GuildID())}
+	request := AutocompleteRequest{Feeder: event.Data.String("feeder"), Name: event.Data.CommandName, Option: option, Query: query, UserID: uint64(event.User().ID), GuildID: guildID(event.GuildID())}
 	if event.Data.SubCommandName != nil {
 		request.Subcommand = *event.Data.SubCommandName
 	}
@@ -1085,12 +1057,12 @@ func (service *GatewayService) modalEvent(event *events.ModalSubmitInteractionCr
 	service.observeInteraction(started)
 	request := ModalRequest{
 		CustomID: event.Data.CustomID, UserID: uint64(event.User().ID), GuildID: guildID(event.GuildID()), ChannelID: channelID(event.Channel()),
-		Values: map[string]string{"label": event.Data.Text("label"), "cooldown": event.Data.Text("cooldown"), "reason": event.Data.Text("reason")},
+		Values: map[string]string{"label": event.Data.Text("label"), "cooldown": event.Data.Text("cooldown"), "reason": event.Data.Text("reason"), "airport": event.Data.Text("airport")},
 	}
+	edit := deferredEditor(event.Client().Rest, event.ApplicationID(), event.Token())
 	responder := eventResponder{create: func(message disgocord.MessageCreate, opts ...rest.RequestOpt) error {
-		_, err := event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), messageUpdate(message), opts...)
-		return err
-	}, update: event.UpdateMessage}
+		return edit(messageUpdate(message), opts...)
+	}, update: edit}
 	if err := service.router.HandleModal(request, responder); err != nil {
 		service.logInteractionError("modal", request.CustomID, err)
 	}
@@ -1102,7 +1074,9 @@ func shouldDeferCommand(request CommandRequest) bool {
 
 func deferCommand(request CommandRequest) bool {
 	switch request.Name {
-	case "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
+	case "feeders":
+		return request.Subcommand == "reliability"
+	case "ask", "diagnose", "radar", "help", "dashboard", "preferences", "watch", "alerts", "settings", "reports", "audit", "moderation", "route", "airport", "aircraft", "airline":
 		return true
 	default:
 		return false
@@ -1111,7 +1085,9 @@ func deferCommand(request CommandRequest) bool {
 
 func deferredEphemeral(request CommandRequest) bool {
 	switch request.Name {
-	case "privacy", "watch", "alerts", "settings", "moderation", "audit":
+	case "airport":
+		return strings.TrimSpace(request.Strings["code"]) == ""
+	case "diagnose", "radar", "help", "privacy", "dashboard", "preferences", "watch", "alerts", "settings", "moderation", "audit", "feeders":
 		return true
 	case "reports":
 		return request.Subcommand != "generate"
@@ -1133,7 +1109,12 @@ func (service *GatewayService) observeInteractionHandler(started time.Time) {
 }
 
 func (service *GatewayService) logInteractionError(kind, name string, err error) {
-	service.logger.Error("Discord interaction failed", "component", "discord", "event", "interaction_error", "kind", kind, "name", name, "error", err)
+	// Raw REST errors can include interaction tokens. A component ID may
+	// identify a pending private approval.
+	if strings.HasPrefix(kind, "component") || strings.HasPrefix(kind, "modal") {
+		name = "private"
+	}
+	service.logger.Error("Discord interaction failed", "component", "discord", "event", "interaction_error", "kind", kind, "name", name, "error_type", fmt.Sprintf("%T", err))
 }
 
 func baseCommandRequest(interaction disgocord.ApplicationCommandInteraction, name string) CommandRequest {
@@ -1161,41 +1142,71 @@ func commandRequest(interaction disgocord.ApplicationCommandInteraction, data di
 	if data.SubCommandGroupName != nil {
 		request.Group = *data.SubCommandGroupName
 	}
-	for _, key := range []string{"query", "sort", "kind", "value", "rule", "category", "period", "cadence", "purpose", "tier", "reason", "duration", "user-id", "flight", "code", "metric", "squawk", "feeder", "name", "area", "airport", "station"} {
-		if value, ok := data.OptString(key); ok {
-			request.Strings[key] = value
+	// disgo has already flattened the selected subcommand. Decode by type
+	// so new options cannot silently disappear from the gateway request.
+	for key, option := range data.Options {
+		switch option.Type {
+		case disgocord.ApplicationCommandOptionTypeString:
+			request.Strings[key] = option.String()
+		case disgocord.ApplicationCommandOptionTypeInt:
+			request.Ints[key] = option.Int()
+		case disgocord.ApplicationCommandOptionTypeFloat:
+			request.Floats[key] = option.Float()
+		case disgocord.ApplicationCommandOptionTypeBool:
+			request.Bools[key] = option.Bool()
+		case disgocord.ApplicationCommandOptionTypeChannel:
+			request.IDs[key] = uint64(option.Snowflake())
+		case disgocord.ApplicationCommandOptionTypeUser:
+			if value, ok := data.OptUser(key); ok {
+				request.IDs[key] = uint64(value.ID)
+			}
+		case disgocord.ApplicationCommandOptionTypeRole:
+			if value, ok := data.OptRole(key); ok {
+				request.IDs[key] = uint64(value.ID)
+			}
 		}
-	}
-	for _, key := range []string{"altitude-min", "altitude-max", "limit", "cooldown-minutes", "delete-message-days", "case-id"} {
-		if value, ok := data.OptInt(key); ok {
-			request.Ints[key] = value
-		}
-	}
-	for _, key := range []string{"radius-nm", "latitude", "longitude"} {
-		if value, ok := data.OptFloat(key); ok {
-			request.Floats[key] = value
-		}
-	}
-	for _, key := range []string{"server", "enabled"} {
-		if value, ok := data.OptBool(key); ok {
-			request.Bools[key] = value
-		}
-	}
-	for _, key := range []string{"destination", "channel"} {
-		if value, ok := data.OptSnowflake(key); ok {
-			request.IDs[key] = uint64(value)
-		}
-	}
-	if value, ok := data.OptUser("user"); ok {
-		request.IDs["user"] = uint64(value.ID)
-	}
-	if value, ok := data.OptUser("owner"); ok {
-		request.IDs["owner"] = uint64(value.ID)
-	}
-	if value, ok := data.OptRole("role"); ok {
-		request.IDs["role"] = uint64(value.ID)
 	}
 	return request
+}
+
+// Use the same original interaction response for the fallback. A rejected
+// attachment must not strand the user on a loading indicator or a stale plot.
+// Ambiguous failures, e.g. a timeout, are never retried here.
+func deferredEditor(api rest.Interactions, applicationID snowflake.ID, token string) func(disgocord.MessageUpdate, ...rest.RequestOpt) error {
+	return func(update disgocord.MessageUpdate, opts ...rest.RequestOpt) error {
+		_, err := api.UpdateInteractionResponse(applicationID, token, update, opts...)
+		var apiErr *rest.Error
+		if err == nil || len(update.Files) == 0 || update.Embeds == nil || !errors.As(err, &apiErr) {
+			return err
+		}
+		switch apiErr.Code {
+		case rest.JSONErrorCodeLackPermissionsToPerformAction, rest.JSONErrorCodeRequestEntityTooLarge, rest.JSONErrorCodeFileUploadedExceedsMaximumSize:
+		default:
+			return err
+		}
+		embeds := append([]disgocord.Embed(nil), (*update.Embeds)...)
+		changed := false
+		for i, card := range embeds {
+			if card.Image == nil || !strings.HasPrefix(card.Image.URL, "attachment://") {
+				continue
+			}
+			hint := "The image couldn’t be attached here."
+			if card.Image.URL == "attachment://radar.png" {
+				hint += " Open **Traffic list** for the same flights."
+			}
+			card.Image = nil
+			card.Description += "\n" + hint
+			embeds[i] = render.BoundEmbed(card)
+			changed = true
+		}
+		if !changed {
+			return err
+		}
+		// disgo may have populated the attachment list during multipart encoding.
+		update.Attachments = &[]disgocord.AttachmentUpdate{}
+		_, err = api.UpdateInteractionResponse(applicationID, token, update.ClearFiles().WithEmbeds(embeds...), opts...)
+		return err
+	}
 }
 
 type eventResponder struct {

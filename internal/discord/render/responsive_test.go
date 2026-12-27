@@ -76,14 +76,16 @@ func TestResponsivePresentationSnapshotsSerialize(t *testing.T) {
 		Health:   domain.Health{Aircraft: domain.SourceHealth{Status: domain.HealthHealthy, LastSuccess: now}},
 	}
 	views := map[string]discord.Embed{
-		"aircraft": AircraftSummary(snapshot.Aircraft[0], snapshot, domain.UnitsAviation, now),
-		"status":   StatusWithUnits(snapshot, time.Hour, now, true, domain.UnitsAviation),
+		"board":       LiveBoard(snapshot, domain.Airport{ICAO: "KOKC", Municipality: "Oklahoma City"}, WeatherView{METARStatus: "available", FlightCategory: "VFR", HasWind: true, WindDirectionDegrees: 180, WindSpeedKts: 12, ObservedAt: now.Add(-time.Minute)}, domain.AirportActivity{}, domain.UnitsAviation, now),
+		"radar-empty": RadarCard(snapshot, domain.Airport{ICAO: "KOKC", Municipality: "Oklahoma City"}, 25, nil, true, domain.UnitsAviation, now),
+		"aircraft":    AircraftSummary(snapshot.Aircraft[0], snapshot, domain.UnitsAviation, now),
+		"status":      StatusWithUnits(snapshot, time.Hour, now, true, domain.UnitsAviation),
 		"airport": AirportDashboard(domain.Airport{ICAO: "KJFK", Name: "John F. Kennedy International"}, WeatherView{
 			RequestedICAO: "KJFK", ReportingICAO: "KJFK", METARStatus: "available", FlightCategory: "VFR", FetchedAt: now,
 		}, domain.AirportActivity{AirportCode: "KJFK", Configured: true}, "", now, domain.UnitsAviation),
 		"alerts":        AlertConfigsPage([]storage.AlertConfig{{Category: "emergency", Enabled: true, Cooldown: time.Minute}}, 0, DefaultPageSize, now),
 		"report":        ReportWithUnits(storage.ReportSummary{From: now.Add(-time.Hour), To: now, AircraftObservations: 9, PeakTracked: 3}, domain.UnitsAviation),
-		"feeders":       FeedersPage([]FeederListItem{{Name: "Home radar", Area: "Palm Beach", State: "healthy", Aircraft: 3}}, 0, DefaultPageSize, now),
+		"feeders":       FeedersPage([]FeederListItem{{Name: "Home radar", Area: "Oklahoma City", State: "healthy", Aircraft: 3}}, 0, DefaultPageSize, now),
 		"moderation":    ModerationHistoryPage([]storage.ModerationCase{{ID: 7, Action: "timeout", Status: "succeeded", Reason: "Spam", CreatedAt: now}}, 0, DefaultPageSize, now),
 		"help":          Help(now, true),
 		"movement":      Alert(domain.Alert{Type: domain.RuleApproach, AircraftICAO: "ABC123", Callsign: "SKY123", ObservedAt: now, Description: "SKY123 appears to be approaching the airport.\nThree samples matched."}),

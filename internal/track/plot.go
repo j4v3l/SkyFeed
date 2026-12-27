@@ -19,18 +19,18 @@ func (store *Store) Plot(icao string) ([]byte, Summary, error) {
 	store.mu.Lock()
 	store.pruneLocked(now)
 	recordValue := store.records[icao]
-	if recordValue == nil || len(recordValue.points) == 0 {
+	if recordValue == nil || recordValue.points.count == 0 {
 		store.mu.Unlock()
 		return nil, Summary{}, ErrNotFound
 	}
-	lastSample := recordValue.points[len(recordValue.points)-1].At
+	lastSample := recordValue.points.latest()
 	if len(recordValue.plot) > 0 && now.Sub(recordValue.plotAt) < store.plotTTL && recordValue.plotKey.Equal(lastSample) {
 		data := append([]byte(nil), recordValue.plot...)
-		points := append([]Point(nil), recordValue.points...)
+		points := recordValue.points.snapshot()
 		store.mu.Unlock()
 		return data, summarize(icao, points), nil
 	}
-	points := append([]Point(nil), recordValue.points...)
+	points := recordValue.points.snapshot()
 	store.mu.Unlock()
 
 	data, err := renderPlot(points)
@@ -38,7 +38,7 @@ func (store *Store) Plot(icao string) ([]byte, Summary, error) {
 		return nil, Summary{}, err
 	}
 	store.mu.Lock()
-	if current := store.records[icao]; current != nil && len(current.points) > 0 && current.points[len(current.points)-1].At.Equal(lastSample) {
+	if current := store.records[icao]; current != nil && current.points.count > 0 && current.points.latest().Equal(lastSample) {
 		store.evictPlotLocked()
 		current.plot = append(current.plot[:0], data...)
 		current.plotAt = now

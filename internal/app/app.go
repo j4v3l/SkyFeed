@@ -58,13 +58,23 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	} else {
 		healthState.SetComponent("discord", "starting", "Gateway connection not ready")
 	}
-	setReadiness := func() { healthState.SetReady(sourceKnown.Load() && discordReady.Load() && databaseReady.Load()) }
+	var readinessMu sync.Mutex
+	setReadiness := func() {
+		readinessMu.Lock()
+		defer readinessMu.Unlock()
+		healthState.SetReady(sourceKnown.Load() && discordReady.Load() && databaseReady.Load())
+	}
 
 	var repository *sqlite.Store
+	var ownership storage.RoleOwnership
 	var persistence *storage.Writer
 	var ruleEngine *rules.Engine
 	if cfg.DatabasePath != "" {
 		var err error
+		ownership, err = roleOwnership(ctx, cfg)
+		if err != nil {
+			return err
+		}
 		repository, err = sqlite.Open(ctx, cfg.DatabasePath)
 		if err != nil {
 			return err
@@ -76,7 +86,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			if err := repository.EnsureGuild(ctx, cfg.Discord.GuildID); err != nil {
 				return err
 			}
-			bootstrapRoleBindings(ctx, repository, cfg.Discord, logger)
+			if err := bootstrapRoleBindings(ctx, repository, cfg.Discord.GuildID, ownership); err != nil {
+				return err
+			}
 		}
 		persistence = storage.NewWriter(repository, 1_024, 64, 250*time.Millisecond)
 		persistence.SetObserver(func(writeErr error) {
@@ -91,7 +103,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 			setReadiness()
 		})
-		storedRules, err := repository.AllWatchRules(ctx, cfg.Discord.GuildID, 500)
+		storedRules, err := repository.EnabledWatchRules(ctx, cfg.Discord.GuildID)
 		if err != nil {
 			return err
 		}
@@ -115,7 +127,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		fingerprints := make([]string, 0, len(recent))
 		for _, event := range recent {
-			fingerprints = append(fingerprints, event.Kind)
+			if event.FeederID == domain.FeederLocal || event.FeederID == "" {
+				fingerprints = append(fingerprints, event.Kind)
+			}
 		}
 		feederMonitor.Restore(fingerprints)
 	}
@@ -155,7 +169,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	if repository != nil {
 		localRegistered := false
-		storedFeeders, err := repository.Feeders(ctx, cfg.Discord.GuildID, min(cfg.AgentIngress.MaxFeeders+2, 250))
+		storedFeeders, err := repository.Feeders(ctx, cfg.Discord.GuildID, cfg.AgentIngress.MaxFeeders+2)
 		if err != nil {
 			return err
 		}
@@ -227,18 +241,6 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	discoveryTracker := enrichment.NewDiscoveryTracker()
 	feederManager.SetPublishObserver(func(feederID domain.FeederID, snapshot *domain.Snapshot) {
-		age := time.Duration(0)
-		if !snapshot.FetchedAt.IsZero() {
-			age = time.Since(snapshot.FetchedAt)
-		}
-		metrics.ObserveSnapshot(len(snapshot.Aircraft), age)
-		metrics.SetActiveAircraftProvider(snapshot.ActiveProvider)
-		metrics.SetSourceHealth(snapshot.Health)
-		healthState.SetComponent("aircraft_source", string(snapshot.Health.Aircraft.Status), sourceHealthMessage(snapshot.Health.Aircraft))
-		healthState.SetComponent("receiver_source", string(snapshot.Health.Receiver.Status), sourceHealthMessage(snapshot.Health.Receiver))
-		healthState.SetComponent("stats_source", string(snapshot.Health.Stats.Status), sourceHealthMessage(snapshot.Health.Stats))
-		sourceKnown.Store(sourcesInitialized(snapshot.Health))
-		setReadiness()
 		feederMonitorsMu.Lock()
 		monitor := feederMonitors[feederID]
 		if monitor == nil {
@@ -257,12 +259,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				_ = persistence.Enqueue(storage.WriteEvent{Kind: storage.WriteFeederEvent, Feeder: storage.FeederEvent{GuildID: cfg.Discord.GuildID, FeederID: feederID, Kind: alert.ConditionFingerprint, Status: alert.Title, Detail: alert.Description, Occurred: alert.ObservedAt}})
 			}
 		}
+		if feederID != domain.FeederLocal && (snapshot.Health.Aircraft.Status == domain.HealthOffline || snapshot.Health.Aircraft.Status == domain.HealthStale) {
+			return
+		}
 		fetched := snapshot.FetchedAt.UnixNano()
 		lastAircraftFetchMu.Lock()
 		previousFetch := lastAircraftFetch[feederID]
 		lastAircraftFetch[feederID] = fetched
 		lastAircraftFetchMu.Unlock()
-		if fetched == 0 || previousFetch == fetched {
+		if snapshot.FetchedAt.IsZero() || previousFetch == fetched {
 			return
 		}
 		rulesStarted := time.Now()
@@ -323,9 +328,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 		}
 	})
-	engine := state.NewEngine(func(snapshot *domain.Snapshot) {
-		feederManager.Publish(domain.FeederLocal, snapshot)
+	publish := localPublisher(feederManager, metrics, healthState, func(initialized bool) {
+		sourceKnown.Store(initialized)
+		setReadiness()
 	})
+	if cfg.AirplanesLive.AutoAirport {
+		feederManager.SetLocalAirport(domain.Airport{})
+		publish = withAutomaticAirport(publish, feederManager, movementRegistry, healthState, privacyDisclosure(cfg))
+	}
+	engine := state.NewEngine(publish)
 	feederManager.SetAggregateObserver(func(snapshot *domain.Snapshot) {
 		trackStore.Observe(snapshot)
 		if snapshot == nil || snapshot.FetchedAt.IsZero() {
@@ -401,6 +412,14 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	router.SetTracks(trackStore)
 	router.SetAirportActivity(movementRegistry)
 	router.SetFeederChanged(func(descriptor domain.FeederDescriptor) {
+		if cfg.AirplanesLive.AutoAirport && descriptor.ID == domain.FeederLocal {
+			for _, current := range feederManager.ListFeeders() {
+				if current.ID == domain.FeederLocal {
+					descriptor = current.FeederDescriptor
+					break
+				}
+			}
+		}
 		movementRegistry.Register(descriptor.ID, movementConfigForFeeder(descriptor))
 	})
 	router.SetPrivacyDisclosure(privacyDisclosure(cfg))
@@ -524,7 +543,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 					return nil
 				case <-ruleReload:
 					reloadContext, cancel := context.WithTimeout(serviceContext, 2*time.Second)
-					storedRules, err := repository.AllWatchRules(reloadContext, cfg.Discord.GuildID, 500)
+					storedRules, err := repository.EnabledWatchRules(reloadContext, cfg.Discord.GuildID)
 					cancel()
 					if err != nil {
 						logger.Error("watch rule reload failed", "component", "rules", "event", "reload_failure", "error", err)
@@ -567,8 +586,12 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		services = append(services, planeAlertIndex.Run)
 	}
 	if cfg.Discord.ApplicationID != 0 {
+		var administration *skydiscord.Administration
 		gateway := skydiscord.NewGatewayService(cfg.Discord, router, logger, func(ready bool) {
 			discordReady.Store(ready)
+			if !ready && administration != nil {
+				administration.Disconnect()
+			}
 			if ready {
 				healthState.SetComponent("discord", "healthy", "Gateway ready")
 			} else {
@@ -576,18 +599,41 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 			setReadiness()
 		})
+		healthState.SetDiscordStatusProvider(func() health.DiscordStatus {
+			status := gateway.Status()
+			urgent, normal := alertQueue.Depth()
+			status.QueueDepth += urgent + normal
+			status.Dropped += alertQueue.Dropped()
+			return status
+		})
 		gateway.SetRepository(repository)
 		gateway.SetDashboardInterval(cfg.DashboardInterval)
 		gateway.SetFlightLeadersInterval(cfg.FlightLeadersInterval)
 		gateway.SetAdminDigestInterval(cfg.AdminDigestInterval)
 		gateway.SetInteractionObserver(metrics.ObserveInteraction)
 		gateway.SetInteractionHandlerObserver(metrics.ObserveInteractionHandler)
-		router.SetTestSender(gateway.SubmitDestinationTest)
+
 		router.SetModeration(gateway)
 		router.SetMessageDeletion(gateway)
 		router.SetGuildMemberProvider(gateway)
 		router.SetHealth(healthState)
 		if repository != nil {
+			administration = skydiscord.NewAdministration(router, repository, gateway, skydiscord.AdministrationOptions{
+				GuildID: cfg.Discord.GuildID, Station: cfg.Administration.Station, Enabled: cfg.Administration.Socket != "", Writes: cfg.Administration.WriteSections,
+				Roles: ownership, Logger: logger,
+				Ready: func() bool { return discordReady.Load() && databaseReady.Load() },
+				StationReady: func() bool {
+					status := gateway.Status()
+					if !sourceKnown.Load() || status.Gateway != "connected" || status.LastHeartbeatAt == nil {
+						return false
+					}
+					age := time.Since(*status.LastHeartbeatAt)
+					return age >= 0 && age < 2*time.Minute
+				},
+			})
+			if cfg.Administration.Socket != "" {
+				services = append(services, func(ctx context.Context) error { return serveControl(ctx, cfg.Administration, administration.Handle) })
+			}
 			router.SetDashboardReset(func(resetContext context.Context) error {
 				if err := repository.DeleteMessageBinding(resetContext, cfg.Discord.GuildID, "dashboard"); err != nil {
 					return err
@@ -665,7 +711,7 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 	attribution := []privacy.Attribution{}
 	publicAirportCode := cfg.AirplanesLive.PublicAirportCode
 	radiusNM := 0
-	if publicAirportCode != "" {
+	if publicAirportCode != "" || cfg.AirplanesLive.AutoAirport {
 		radiusNM = cfg.AirplanesLive.RadiusNM
 	}
 	if airplanesLiveConfigured(cfg) {
@@ -681,18 +727,28 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 	}
 	if cfg.ADSBDB.Enabled {
 		providers = append(providers, "ADSBDB")
-		attribution = append(attribution, privacy.Attribution{Provider: "ADSBDB", Notice: "Aircraft and route data provided by ADSBDB"})
+		notice := "Aircraft metadata by ADSBDB"
+		if cfg.ADSBDB.RouteEnabled {
+			notice += ". Routes by David Taylor and Jim Mason via ADSBDB"
+		}
+		attribution = append(attribution, privacy.Attribution{Provider: "ADSBDB", Notice: notice})
 	}
 	providers = append(providers, "aviationweather.gov")
 	attribution = append(attribution, privacy.Attribution{Provider: "aviationweather.gov", Notice: aviationweather.Attribution})
 	if cfg.PlaneAlert.Enabled {
 		providers = append(providers, "plane-alert-db")
-		attribution = append(attribution, privacy.Attribution{Provider: "plane-alert-db", Notice: planealert.Attribution})
+		notice := planealert.Attribution
+		if cfg.PlaneAlert.URL != "" && cfg.PlaneAlert.URL != planealert.DefaultCSVURL {
+			notice = "Custom aircraft reference list configured by the operator"
+		}
+		attribution = append(attribution, privacy.Attribution{Provider: "plane-alert-db", Notice: notice})
 	}
 	retention := []privacy.Retention{
-		{Category: "raw aircraft snapshots", Period: "memory only; recent track points expire after 15 minutes"},
+		{Category: "raw aircraft snapshots", Period: "memory only. Feeder handoffs and track points expire after 15 minutes"},
 		{Category: "weather observations", Period: "bounded in-memory TTL cache only"},
-		{Category: "interaction sessions", Period: "15 minutes"},
+		{Category: "interaction sessions", Period: "up to 15 minutes"},
+		{Category: "display units, dashboard filters and quiet hours", Period: "SQLite until changed or removed"},
+		{Category: "hourly traffic totals and sample coverage", Period: "SQLite until operator purge"},
 		{Category: "moderation cases", Period: "365 days"},
 	}
 	if cfg.ADSBDB.Enabled {
@@ -710,13 +766,15 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 			privacy.Retention{Category: "interesting aircraft sightings", Period: "SQLite, one row per ICAO per guild"},
 		)
 	}
-	return privacy.NewDisclosure(
+	disclosure := privacy.NewDisclosure(
 		providers,
 		publicAirportCode,
 		radiusNM,
 		retention,
 		attribution,
 	)
+	disclosure.AutomaticAirport = cfg.AirplanesLive.AutoAirport
+	return disclosure
 }
 
 func airplanesLiveConfigured(cfg config.Config) bool {

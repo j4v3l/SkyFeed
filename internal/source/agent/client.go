@@ -19,10 +19,13 @@ import (
 	"time"
 
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/secretfile"
 )
 
 const credentialFileName = "credentials.json"
 const agentUserAgent = "SkyFeed-Agent/dev (github.com/j4v3l/SkyFeed)"
+
+var errDeliveryExpired = errors.New("pending snapshot expired")
 
 type Credentials struct {
 	FeederID   domain.FeederID    `json:"feeder_id"`
@@ -120,22 +123,31 @@ func (client *Client) Enroll(ctx context.Context, token string) (Credentials, er
 		return Credentials{}, errors.New("enrollment response is invalid")
 	}
 	credential := Credentials{FeederID: response.FeederID, PrivateKey: privateKey}
+	client.mu.Lock()
+	defer client.mu.Unlock()
 	if err := client.saveCredentials(credential); err != nil {
 		return Credentials{}, err
 	}
-	client.mu.Lock()
-	client.credential = credential
-	client.mu.Unlock()
+	client.installCredentialsLocked(credential)
 	return credential, nil
 }
 
+// installCredentialsLocked preserves byte-for-byte retries only for the same
+// sender and sequence. A newly enrolled identity must send a fresh observation.
+func (client *Client) installCredentialsLocked(credential Credentials) {
+	previous := client.credential
+	if previous.FeederID != credential.FeederID || previous.Sequence != credential.Sequence || !previous.PrivateKey.Equal(credential.PrivateKey) {
+		client.pending = nil
+	}
+	client.credential = credential
+}
+
 func (client *Client) LoadCredentials() (Credentials, error) {
-	data, err := os.ReadFile(filepath.Join(client.stateDir, credentialFileName))
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	data, err := secretfile.Read(filepath.Join(client.stateDir, credentialFileName), 8<<10)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read agent credentials: %w", err)
-	}
-	if len(data) > 8<<10 {
-		return Credentials{}, errors.New("agent credential file is oversized")
 	}
 	var credential Credentials
 	if err := json.Unmarshal(data, &credential); err != nil {
@@ -144,9 +156,7 @@ func (client *Client) LoadCredentials() (Credentials, error) {
 	if !credential.FeederID.Valid() || credential.FeederID == domain.FeederAll || len(credential.PrivateKey) != ed25519.PrivateKeySize {
 		return Credentials{}, errors.New("agent credential file is invalid")
 	}
-	client.mu.Lock()
-	client.credential = credential
-	client.mu.Unlock()
+	client.installCredentialsLocked(credential)
 	return credential, nil
 }
 
@@ -159,13 +169,20 @@ func (client *Client) Send(ctx context.Context, snapshot *domain.Snapshot) error
 	if client.encoder == nil {
 		return errors.New("agent client is closed")
 	}
+	now := client.now().UTC()
+	// Retry byte-for-byte while the server can still accept this delivery.
+	// Never re-sign an old observation as a new one after a prolonged outage.
+	if client.pending != nil && now.Sub(client.pending.SentAt) > DefaultMaxClockSkew {
+		client.pending = nil
+		return errDeliveryExpired
+	}
 	if client.pending == nil {
 		payload, err := client.encoder.Encode(snapshot)
 		if err != nil {
 			return err
 		}
 		nextSequence := client.credential.Sequence + 1
-		envelope, err := SignEnvelope(client.credential.PrivateKey, client.credential.FeederID, nextSequence, client.now().UTC(), payload)
+		envelope, err := SignEnvelope(client.credential.PrivateKey, client.credential.FeederID, nextSequence, now, payload)
 		if err != nil {
 			return err
 		}

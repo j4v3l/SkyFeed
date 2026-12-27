@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -33,16 +34,17 @@ type SnapshotPublisher interface {
 }
 
 type IngressServer struct {
-	addr       string
-	repository storage.Repository
-	publisher  SnapshotPublisher
-	logger     *slog.Logger
-	now        func() time.Time
-	jobs       chan ingressJob
-	workers    int
-	maxBody    int64
-	server     *http.Server
-	feederLock sync.Map
+	addr        string
+	repository  storage.Repository
+	publisher   SnapshotPublisher
+	logger      *slog.Logger
+	now         func() time.Time
+	jobs        chan ingressJob
+	workers     int
+	maxBody     int64
+	server      *http.Server
+	lockSeed    maphash.Seed
+	feederLocks [256]sync.Mutex
 }
 
 type IngressConfig struct {
@@ -94,7 +96,7 @@ func NewIngressServer(config IngressConfig, repository storage.Repository, publi
 	}
 	ingress := &IngressServer{
 		addr: config.Addr, repository: repository, publisher: publisher, logger: logger, now: time.Now,
-		jobs: make(chan ingressJob, config.Queue), workers: config.Workers, maxBody: int64(config.MaxBodyBytes),
+		lockSeed: maphash.MakeSeed(), jobs: make(chan ingressJob, config.Queue), workers: config.Workers, maxBody: int64(config.MaxBodyBytes),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/agent/enroll", ingress.handleEnrollment)
@@ -222,8 +224,12 @@ func (ingress *IngressServer) worker(ctx context.Context) {
 }
 
 func (ingress *IngressServer) process(ctx context.Context, decoder *SnapshotDecoder, envelope SignedEnvelope) ingressResult {
-	lockValue, _ := ingress.feederLock.LoadOrStore(envelope.FeederID, &sync.Mutex{})
-	lock := lockValue.(*sync.Mutex)
+	if !envelope.FeederID.Valid() || envelope.FeederID == domain.FeederAll {
+		return ingressResult{err: ErrIdentity}
+	}
+	// Serialize a feeder's commits without retaining a lock per supplied ID.
+	index := maphash.String(ingress.lockSeed, string(envelope.FeederID)) % uint64(len(ingress.feederLocks))
+	lock := &ingress.feederLocks[index]
 	lock.Lock()
 	defer lock.Unlock()
 	feeder, err := ingress.repository.Feeder(ctx, envelope.FeederID)
@@ -239,14 +245,12 @@ func (ingress *IngressServer) process(ctx context.Context, decoder *SnapshotDeco
 		return ingressResult{err: err}
 	}
 	applyPublicCenter(snapshot, feeder.Descriptor)
-	acceptance, err := ingress.repository.AcceptFeederSequence(ctx, envelope.FeederID, envelope.Sequence, hash[:], ingress.now().UTC())
+	acceptance, err := ingress.repository.AcceptFeederSequence(ctx, envelope.FeederID, envelope.Sequence, hash[:], feeder.PublicKey, ingress.now().UTC())
 	if err != nil {
 		return ingressResult{err: err}
 	}
 	if acceptance == storage.SequenceDuplicate {
-		if !ingress.publisher.Publish(envelope.FeederID, snapshot) {
-			return ingressResult{err: errors.New("duplicate feeder publication refused")}
-		}
+		// A lost acknowledgement must not refresh coverage or re-run observers.
 		return ingressResult{duplicate: true}
 	}
 	if !ingress.publisher.Publish(envelope.FeederID, snapshot) {

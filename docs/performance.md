@@ -93,3 +93,56 @@ The 10× and 50× HTTP replay reruns published 100 snapshots in 9.930 seconds an
 with goroutines 1→1, file descriptors 5→5, and no retained-heap growth after
 GC. These results do not replace the required 24-hour soak on the intended
 ARM64 deployment host.
+
+## 2026-12-22 track retention
+
+A full history holds 180 samples. A bounded circular buffer now reuses the
+oldest slot and copies points in time order only for a reader or when the
+buffer grows. Each track starts with at most 32 slots. Handoff history still
+uses the separate 12-interval limit.
+
+On Linux AMD64 with Go 1.27.5 and `GOMAXPROCS=4`, the same 5,000-aircraft
+benchmark ran five times per revision for 500 samples per run. The window
+fills during the benchmark, so the figures include initial allocations.
+
+| Metric | Before | Circular buffer |
+| --- | ---: | ---: |
+| Median time per sample | 4.696 ms | 0.637 ms |
+| Range across runs | 4.674–4.739 ms | 0.622–0.683 ms |
+| Median allocated bytes per sample | 410,153 | 309,193 |
+
+Reproduce the track benchmark and run the synthetic community exercise from
+the repository root. The second command builds a test binary. GNU time reports
+peak resident memory and user and system CPU time on Linux.
+
+```sh
+GOMAXPROCS=4 go test -run '^$' -count=5 -benchtime=500x -benchmem \
+  -bench '^BenchmarkStoreObserveSampleFiveThousand$' ./internal/track
+go build -o ./bin/community ./test/community
+GOMAXPROCS=4 /usr/bin/time -v ./bin/community -duration 15m
+```
+
+The exercise publishes 100 simulated feeders with 250 observations each.
+Adjacent feeders overlap by half, producing 12,625 distinct aircraft per
+batch. It rebuilds the aggregate once a second, evaluates 500 watch rules,
+samples tracks and checks delivery counts, handoff history and the 5,000-track
+limit. It forces garbage collection once a minute to report live heap.
+It omits HTTP, encoding, database writes, Discord and external providers.
+Use the deployment host for the full-service ARM64 checks.
+
+### Community exercise results
+
+Both runs completed 900 batches in 15 minutes, with 5,000 tracks and one
+application goroutine at completion. The Linux process figures use
+`getrusage` on the compiled child, including user and system CPU time and
+maximum resident set size. Each row is one run on the same AMD64 machine
+with four Go processors. Build time is excluded.
+
+| Track storage | CPU seconds | Peak RSS | Final file descriptors |
+| --- | ---: | ---: | ---: |
+| Previous slice implementation | 11.09 | 256.7 MiB | 6 |
+| Bounded circular buffer | 9.87 | 188.6 MiB | 6 |
+
+Peak RSS was 26.5% lower in the second run. Go heap growth while the track
+window fills is expected. These results describe the synthetic pipeline only.
+Use the [release checklist](release-readiness.md) for deployment acceptance.

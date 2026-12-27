@@ -48,6 +48,11 @@ func (aggregator *Aggregator) ObserveSampled(guildID uint64, snapshot *domain.Sn
 		return storage.ReportRollup{}, false
 	}
 	rollup := storage.ReportRollup{GuildID: guildID, FeederScope: scope, BucketStart: now.Truncate(time.Hour), AircraftObservations: int64(len(snapshot.Aircraft)), PeakTracked: int64(len(snapshot.ByICAO))}
+	switch snapshot.Health.Aircraft.Status {
+	case domain.HealthOffline, domain.HealthStale, domain.HealthDisabled:
+	default:
+		rollup.SampleMinutes = 1 << now.Minute()
+	}
 	if snapshot.MessageCounterValid {
 		if state.hasMessages &&
 			snapshot.ActiveProvider == state.lastProvider &&

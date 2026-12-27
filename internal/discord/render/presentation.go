@@ -15,13 +15,13 @@ import (
 )
 
 const (
-	Radar          = 0x35D07F
-	Scope          = 0x37B5FF
-	Caution        = 0xF3B63A
-	EmergencyColor = 0xF05252
+	Radar          = 0x20C9A4
+	Scope          = 0x4CA7FF
+	Caution        = 0xFFB457
+	EmergencyColor = 0xFF637A
 	Muted          = 0x6B7280
 
-	footer = "SkyFeed • live aviation data"
+	footer = "SkyFeed  •  Flight tracker"
 )
 
 func SafeMessage(embed discord.Embed, ephemeral bool) discord.MessageCreate {
@@ -54,41 +54,44 @@ func StatusWithUnits(snapshot *domain.Snapshot, uptime time.Duration, now time.T
 	if !snapshot.FetchedAt.IsZero() {
 		description = fmt.Sprintf("%s **%s**\nLive state updated %s.", badge(status), strings.ToUpper(string(status)), RelativeTime(snapshot.FetchedAt, "recently"))
 	}
-	enrichmentStatus := "Disabled"
+	enrichmentStatus := "off"
 	if enrichmentEnabled {
-		enrichmentStatus = "Enabled • presentation-only cache"
+		enrichmentStatus = "on"
 	}
-	tracked, messageRate, maximumRange := "Unavailable", "Unavailable", "Unavailable"
-	if !snapshot.Health.Aircraft.LastSuccess.IsZero() {
-		tracked = fmt.Sprintf("%d aircraft", len(snapshot.Aircraft))
+	traffic := []string{}
+	if !snapshot.FetchedAt.IsZero() || !snapshot.Health.Aircraft.LastSuccess.IsZero() {
+		traffic = append(traffic, fmt.Sprintf("%d aircraft", len(snapshot.Aircraft)))
 	}
 	if !snapshot.Health.Stats.LastSuccess.IsZero() {
-		messageRate = fmt.Sprintf("%.1f msg/s", snapshot.Statistics.MessageRate)
-		maximumRange = distance(snapshot.Statistics.MaxRangeNM, units)
+		traffic = append(traffic, fmt.Sprintf("%.1f msg/s", snapshot.Statistics.MessageRate), "Max range "+distance(snapshot.Statistics.MaxRangeNM, units))
 	}
 	activeProvider := "Unknown"
 	if snapshot.FeederID == domain.FeederAll && len(snapshot.Feeders) > 0 {
-		activeProvider = fmt.Sprintf("Community aggregate · %d feeders", len(snapshot.Feeders))
+		if len(snapshot.Feeders) == 1 {
+			activeProvider = "Local view · 1 feeder"
+		} else {
+			activeProvider = fmt.Sprintf("Community aggregate · %d feeders", len(snapshot.Feeders))
+		}
 	} else if snapshot.ActiveProvider.Known() {
 		activeProvider = string(snapshot.ActiveProvider)
 	}
-	providerAge := "Never"
+	providerAge := ""
 	if snapshot.FeederID == domain.FeederAll && len(snapshot.Feeders) > 0 {
-		providerAge = "latest observations"
+		providerAge = liveSource(snapshot)
 	} else if !snapshot.ProviderChangedAt.IsZero() {
 		age := now.Sub(snapshot.ProviderChangedAt)
 		if age < 0 {
 			age = 0
 		}
-		providerAge = conciseDuration(age) + " ago"
+		providerAge = "Active for " + conciseDuration(age)
 	}
 	// Full-width section fields stay labeled on mobile; avoid many tiny inline columns.
 	embed := base("Status", color, snapshot.PublishedAt).WithDescription(description)
 	embed.Fields = []discord.EmbedField{
-		section("📡 Live traffic", Facts(tracked, messageRate, "Max range "+maximumRange)),
-		section("🛰️ Data source", Facts("`"+PlainText(activeProvider)+"`", providerAge)),
-		section("🩺 Source health", fmt.Sprintf("**Aircraft** %s\n**Receiver** %s\n**Statistics** %s", sourceLabel(snapshot.Health.Aircraft), sourceLabel(snapshot.Health.Receiver), sourceLabel(snapshot.Health.Stats))),
-		section("🤖 SkyFeed", Facts("Up "+conciseDuration(uptime), "Enrichment "+enrichmentStatus)),
+		section("📡 Live traffic", Facts(traffic...)),
+		section("Data source", Facts(PlainText(activeProvider), providerAge)),
+		section("Signal health", healthLines(snapshot.Health)),
+		section("Service", Facts("Online for "+conciseDuration(uptime), "Metadata lookup "+enrichmentStatus)),
 	}
 	if overview := feederOverview(snapshot.Feeders); overview != "" {
 		embed.Fields = append(embed.Fields, section("Community coverage", overview))
@@ -132,11 +135,19 @@ func feederOverview(feeders []domain.FeederSummary) string {
 	if len(areaNames) > 0 {
 		coverage = strings.Join(areaNames, " · ")
 	}
-	return Truncate(Rows(
-		FactRow{Primary: fmt.Sprintf("🟢 %d healthy", healthy), Secondary: fmt.Sprintf("🟡 %d attention", attention)},
-		FactRow{Primary: fmt.Sprintf("🔴 %d offline", offline), Secondary: fmt.Sprintf("⚪ %d paused", disabled)},
-		FactRow{Primary: "**Areas** " + coverage},
-	), 1000)
+	counts := []string{fmt.Sprintf("🟢 %d healthy", healthy)}
+	if attention == 1 {
+		counts = append(counts, "🟡 1 needs attention")
+	} else if attention > 1 {
+		counts = append(counts, fmt.Sprintf("🟡 %d need attention", attention))
+	}
+	if offline > 0 {
+		counts = append(counts, fmt.Sprintf("🔴 %d offline", offline))
+	}
+	if disabled > 0 {
+		counts = append(counts, fmt.Sprintf("⚪ %d paused", disabled))
+	}
+	return Truncate(Facts(counts...)+"\n**Areas** "+coverage, 1000)
 }
 
 func Feeder(snapshot *domain.Snapshot, now time.Time) discord.Embed {
@@ -286,20 +297,59 @@ func Aircraft(aircraft domain.Aircraft, snapshot *domain.Snapshot, now time.Time
 
 func AircraftSummary(aircraft domain.Aircraft, snapshot *domain.Snapshot, units domain.UnitSystem, now time.Time) discord.Embed {
 	color := Scope
-	alert := "No active emergency"
+	identity := firstNonEmpty(aircraft.Callsign, aircraft.Registration, aircraft.ICAO)
+	info := []string{InlineCode(aircraft.ICAO)}
+	if aircraft.Registration != "" && aircraft.Registration != identity {
+		info = append(info, PlainText(aircraft.Registration))
+	}
+	if aircraft.AircraftType != "" {
+		info = append(info, PlainText(aircraft.AircraftType))
+	}
 	if domain.EmergencyActive(aircraft) {
 		color = EmergencyColor
-		alert = strings.ToUpper(firstNonEmpty(aircraft.Emergency, domain.SquawkMeaning(aircraft.Squawk)))
 	}
-	identity := firstNonEmpty(aircraft.Callsign, aircraft.Registration, aircraft.ICAO)
-	embed := base("Aircraft • "+PlainText(identity), color, now)
-	embed.Description = Rows(FactRow{Primary: "`" + PlainText(aircraft.ICAO) + "`", Secondary: PlainText(aircraft.Registration)}, FactRow{Primary: PlainText(aircraft.AircraftType)})
-	observation := now.Add(-max(aircraft.Seen, 0))
-	embed.Fields = []discord.EmbedField{
-		section("📍 Position", Rows(FactRow{Primary: positionWithUnits(aircraft, units)}, FactRow{Primary: altitudeWithUnits(aircraft, units), Secondary: groundSpeedWithUnits(aircraft, units)})),
-		section("🧭 Movement", Facts("Track "+trackWithCompass(aircraft), verticalRateWithUnits(aircraft, units))),
-		section("📡 Transponder & freshness", Rows(FactRow{Primary: "Squawk `" + PlainText(valueOr(aircraft.Squawk, "????")) + "`", Secondary: PlainText(alert)}, FactRow{Primary: "Observed " + RelativeTime(observation, "recently"), Secondary: strings.ToUpper(freshnessLabel(aircraft.Seen))})),
+	embed := base("Aircraft  ·  "+PlainText(identity), color, now).WithDescription(strings.Join(info, "  ·  "))
+	observation := now
+	if snapshot != nil && !snapshot.FetchedAt.IsZero() {
+		observation = snapshot.FetchedAt
 	}
+	observation = observation.Add(-max(aircraft.Seen, 0))
+	if color == EmergencyColor {
+		detail := emergencyLabel(aircraft)
+		embed.Fields = append(embed.Fields, section("Emergency signal", PlainText(detail)))
+	}
+	facts := flightFacts(aircraft, units)
+	if facts != "" {
+		embed.Fields = append(embed.Fields, section("Flight data", facts))
+	}
+	navigation := []string{}
+	if aircraft.HasDistance {
+		navigation = append(navigation, positionWithUnits(aircraft, units))
+	}
+	if aircraft.HasTrack {
+		navigation = append(navigation, "Track "+trackWithCompass(aircraft))
+	}
+	if len(navigation) > 0 {
+		label := "Track"
+		if aircraft.HasDistance {
+			label = "Range from feeder"
+			if aircraft.HasTrack {
+				label += " & track"
+			}
+		}
+		embed.Fields = append(embed.Fields, section(label, Facts(navigation...)))
+	}
+	reception := []string{"Last seen " + RelativeTime(observation, "recently")}
+	if now.Sub(observation) > 15*time.Second {
+		reception = append(reception, "Stale signal")
+	}
+	if aircraft.Squawk != "" {
+		reception = append(reception, "Squawk "+InlineCode(aircraft.Squawk))
+	}
+	if len(aircraft.SeenBy) > 1 {
+		reception = append(reception, fmt.Sprintf("%d feeders", len(aircraft.SeenBy)))
+	}
+	embed.Fields = append(embed.Fields, section("Signal", Facts(reception...)))
 	embed.Footer = &discord.EmbedFooter{Text: aircraftProviderFooter(aircraft, snapshot, nil, nil, now)}
 	return BoundEmbed(embed)
 }
@@ -415,27 +465,29 @@ func AirportWithWeatherViewAndUnits(airport domain.Airport, weather WeatherView,
 
 func AirportDashboard(airport domain.Airport, weather WeatherView, activity domain.AirportActivity, mode string, now time.Time, units domain.UnitSystem) discord.Embed {
 	title := PlainText(firstNonEmpty(airport.ICAO, airport.IATA, "Airport"))
-	color := weatherColor(weather)
-	embed := base("Airport • "+title, color, now)
-	location := strings.Join(nonEmpty(PlainText(airport.Municipality), PlainText(airport.CountryCode)), ", ")
-	if location == "" {
-		location = "Location unavailable"
+	if airport.IATA != "" && airport.ICAO != "" {
+		title += " / " + PlainText(airport.IATA)
 	}
-	elevation := "Unavailable"
+	embed := base("Airport  ·  "+title, weatherColor(weather), now)
+	location := PlainText(strings.Trim(strings.Join([]string{airport.Municipality, airport.CountryCode}, ", "), ", "))
+	identity := []string{}
+	if airport.Name != "" {
+		identity = append(identity, "**"+PlainText(airport.Name)+"**")
+	}
+	elevation := ""
 	if airport.HasElevation {
-		elevation = unitsFor(units).elevationFeet(airport.ElevationFeet)
+		elevation = "Elevation " + unitsFor(units).elevationFeet(airport.ElevationFeet)
 	}
-	embed.Description = "📍 **" + PlainText(valueOr(airport.Name, "Name unavailable")) + "**\n" + location
-	identity := fmt.Sprintf("`%s` / `%s` · elevation %s", PlainText(valueOr(airport.ICAO, "????")), PlainText(valueOr(airport.IATA, "—")), elevation)
+	if location != "" || elevation != "" {
+		identity = append(identity, Facts(location, elevation))
+	}
+	embed.Description = strings.Join(identity, "\n")
 	switch mode {
 	case "activity":
-		embed.Description += "\nLikely arrivals and departures inferred from your local ADS-B feed."
-		embed.Fields = []discord.EmbedField{section("Airport", identity)}
+		embed.Description += "\nLikely movements inferred from local ADS-B observations."
 		embed.Fields = append(embed.Fields, activityFields(activity, units, now)...)
 	case "weather-details":
-		embed.Description += "\nCurrent flying weather in plain language, with the original reports below."
 		embed.Fields = []discord.EmbedField{
-			section("Airport", identity),
 			section("Current conditions", weatherSummary(weather, now, units)),
 		}
 		if weather.METAR != "" {
@@ -445,11 +497,11 @@ func AirportDashboard(airport domain.Airport, weather WeatherView, activity doma
 			embed.Fields = append(embed.Fields, section("Raw TAF", Truncate(PlainText(weather.TAF), 900)))
 		}
 	default:
-		embed.Description += "\nA quick look at flying weather and nearby airport activity."
 		embed.Fields = []discord.EmbedField{
-			section("At a glance", identity),
 			section("🌤️ Flying weather", weatherSummary(weather, now, units)),
-			section("✈️ Arrivals & departures", activitySummary(activity, units, now)),
+		}
+		if activity.Configured {
+			embed.Fields = append(embed.Fields, section("✈️ Arrivals & departures", activitySummary(activity, units, now)))
 		}
 	}
 	attribution := uniqueStrings([]string{airport.Attribution, weather.Attribution})
@@ -499,18 +551,19 @@ func weatherSummary(weather WeatherView, now time.Time, units domain.UnitSystem)
 		}
 	}
 	if weather.HasWind {
-		wind := "variable wind"
+		wind := "variable"
+		if !weather.WindVariable {
+			wind = fmt.Sprintf("from the %s (%03d°)", strings.ToLower(compassLong(float64(weather.WindDirectionDegrees))), weather.WindDirectionDegrees)
+		}
 		if weather.WindSpeedKts == 0 && weather.WindGustKts == 0 {
-			wind = "calm wind"
-		} else if !weather.WindVariable {
-			wind = strings.ToLower(compassLong(float64(weather.WindDirectionDegrees))) + fmt.Sprintf(" wind from %03d°", weather.WindDirectionDegrees)
+			wind = "calm"
+		} else {
+			wind += " at " + unitsFor(units).speedKts(float64(weather.WindSpeedKts))
+			if weather.WindGustKts > 0 {
+				wind += ", gusting to " + unitsFor(units).speedKts(float64(weather.WindGustKts))
+			}
 		}
-		formatter := unitsFor(units)
-		speed := formatter.speedKts(float64(weather.WindSpeedKts))
-		if weather.WindGustKts > 0 {
-			speed += ", gusting " + formatter.speedKts(float64(weather.WindGustKts))
-		}
-		lines = append(lines, "💨 "+wind+" at "+speed)
+		lines = append(lines, "**Wind** "+wind)
 	}
 	if weather.HasVisibility {
 		prefix := ""
@@ -520,10 +573,10 @@ func weatherSummary(weather WeatherView, now time.Time, units domain.UnitSystem)
 			prefix = "less than "
 		}
 		visibility := unitsFor(units).visibilitySM(weather.VisibilitySM, prefix)
-		lines = append(lines, "👁️ Visibility "+visibility)
+		lines = append(lines, "**Visibility** "+visibility)
 	}
-	if clouds := cloudSummary(weather.Clouds, units); clouds != "" {
-		lines = append(lines, "☁️ "+clouds)
+	if clouds := cloudSummary(weather.Clouds, units); clouds != "" && weather.METARStatus == "available" {
+		lines = append(lines, "**Sky** "+clouds)
 	}
 	if len(weather.Conditions) > 0 {
 		lines = append(lines, "🌧️ "+PlainText(strings.Join(weather.Conditions, ", ")))
@@ -531,39 +584,35 @@ func weatherSummary(weather WeatherView, now time.Time, units domain.UnitSystem)
 	measurements := make([]string, 0, 3)
 	formatter := unitsFor(units)
 	if weather.HasTemperature {
-		measurements = append(measurements, "temperature "+formatter.temperatureC(weather.TemperatureC))
+		measurements = append(measurements, "**Temperature** "+formatter.temperatureC(weather.TemperatureC))
 	}
 	if weather.HasDewpoint {
-		measurements = append(measurements, "dew point "+formatter.temperatureC(weather.DewpointC))
+		measurements = append(measurements, "**Dew point** "+formatter.temperatureC(weather.DewpointC))
 	}
 	if weather.HasAltimeter {
-		measurements = append(measurements, "pressure "+formatter.pressureInHg(weather.AltimeterInHg))
+		measurements = append(measurements, "**Pressure** "+formatter.pressureInHg(weather.AltimeterInHg))
 	}
 	if len(measurements) > 0 {
-		lines = append(lines, "🌡️ "+Facts(measurements...))
+		lines = append(lines, Facts(measurements...))
 	}
-	taf := "forecast available"
+	taf := "Forecast available"
 	switch weather.TAFStatus {
 	case "not-found":
-		taf = "no airport forecast is being reported"
+		taf = "No forecast reported"
 	case "unavailable":
-		taf = "airport forecast is temporarily unavailable"
+		taf = "Forecast temporarily unavailable"
 	case "":
-		taf = "airport forecast not requested"
-	}
-	weatherTime := weather.ObservedAt
-	if weatherTime.IsZero() {
-		weatherTime = weather.FetchedAt
+		taf = ""
 	}
 	timing := ""
-	if !weatherTime.IsZero() {
-		age := now.Sub(weatherTime)
-		if age < 0 {
-			age = 0
-		}
-		timing = "observed " + conciseDuration(age) + " ago"
+	if !weather.ObservedAt.IsZero() {
+		timing = "observed " + conciseDuration(max(0, now.Sub(weather.ObservedAt))) + " ago"
+	} else if !weather.FetchedAt.IsZero() {
+		timing = "checked " + conciseDuration(max(0, now.Sub(weather.FetchedAt))) + " ago"
 	}
-	lines = append(lines, "🕒 "+Facts(taf, timing))
+	if taf != "" || timing != "" {
+		lines = append(lines, Facts(taf, timing))
+	}
 	if weather.Stale {
 		lines = append(lines, "🟡 Showing the last cached report")
 	}
@@ -585,7 +634,7 @@ func weatherColor(weather WeatherView) int {
 
 func cloudSummary(clouds []WeatherCloudView, units domain.UnitSystem) string {
 	if len(clouds) == 0 {
-		return "No significant cloud layer reported"
+		return ""
 	}
 	parts := make([]string, 0, min(3, len(clouds)))
 	for _, cloud := range clouds {
@@ -594,7 +643,7 @@ func cloudSummary(clouds []WeatherCloudView, units domain.UnitSystem) string {
 		}
 		cover := map[string]string{"FEW": "few clouds", "SCT": "scattered clouds", "BKN": "broken ceiling", "OVC": "overcast ceiling", "VV": "vertical visibility"}[cloud.Cover]
 		if cover == "" {
-			cover = strings.ToLower(cloud.Cover)
+			cover = PlainText(strings.ToLower(cloud.Cover))
 		}
 		if cloud.HasBase {
 			cover += " at " + unitsFor(units).cloudBaseFeet(cloud.BaseFeet)
@@ -609,7 +658,7 @@ func activitySummary(activity domain.AirportActivity, units domain.UnitSystem, n
 		return "⚪ Airport activity needs a configured public airport center."
 	}
 	if len(activity.Movements) == 0 {
-		return "🟢 No likely arrivals or departures detected right now.\nSkyFeed waits for three compatible local ADS-B updates before showing a trend."
+		return "No likely arrivals or departures in the latest observations."
 	}
 	const summaryLimit = 2
 	lines := make([]string, 0, min(summaryLimit, len(activity.Movements))+2)
@@ -638,25 +687,42 @@ func activityFields(activity domain.AirportActivity, units domain.UnitSystem, no
 	for _, movement := range activity.Movements[:limit] {
 		identity := PlainText(firstNonEmpty(movement.Callsign, movement.ICAO))
 		facts := movementFacts(movement, units)
-		value := facts + "\nWhy: " + PlainText(movement.Evidence) + fmt.Sprintf(" · confidence %d%%", movement.Confidence)
+		value := facts
+		if movement.Evidence != "" {
+			value += "\n" + PlainText(movement.Evidence)
+		}
+		if movement.Confidence > 0 {
+			value += fmt.Sprintf(" · %d%% confidence", movement.Confidence)
+		}
 		if !movement.ObservedAt.IsZero() {
 			value += fmt.Sprintf("\nLast seen <t:%d:R>", movement.ObservedAt.Unix())
 		}
 		fields = append(fields, section(movementIcon(movement.Phase)+" "+movementLabel(movement.Phase)+" • "+identity, value))
 	}
-	fields = append(fields, section("How SkyFeed decides", "SkyFeed checks airport distance, heading, climb/descent, radial motion, altitude, speed, ground state, and three consecutive samples. These are likely movements—not official runway or flight-status data."))
+	fields = append(fields, section("How SkyFeed decides", "SkyFeed compares distance, heading, altitude, speed and ground status across three consecutive samples. These are likely movements. Confirm flight status with the airport or airline."))
 	return fields
 }
 
 func movementOneLine(movement domain.AirportMovement, units domain.UnitSystem) string {
 	identity := PlainText(firstNonEmpty(movement.Callsign, movement.ICAO))
-	return fmt.Sprintf("%s **%s** — %s\n%s", movementIcon(movement.Phase), identity, movementLabel(movement.Phase), movementFacts(movement, units))
+	line := movementIcon(movement.Phase) + " **" + identity + "**  ·  " + movementLabel(movement.Phase)
+	details := []string{}
+	if movement.HasDistance {
+		details = append(details, distance(movement.DistanceNM, units)+" "+compass(movement.BearingDegrees))
+	}
+	if movement.HasAltitude {
+		details = append(details, unitsFor(units).altitudeFeet(movement.AltitudeFeet))
+	}
+	if len(details) > 0 {
+		line += "\n" + Facts(details...)
+	}
+	return line
 }
 
 func movementFacts(movement domain.AirportMovement, units domain.UnitSystem) string {
 	parts := make([]string, 0, 4)
 	if movement.HasDistance {
-		parts = append(parts, strings.ToLower(compassLong(movement.BearingDegrees))+" of airport at "+distance(movement.DistanceNM, units))
+		parts = append(parts, distance(movement.DistanceNM, units)+" "+strings.ToLower(compassLong(movement.BearingDegrees))+" of the airport")
 	}
 	if movement.HasAltitude {
 		aircraft := domain.Aircraft{HasAltitude: true, AltitudeFeet: movement.AltitudeFeet}
@@ -811,7 +877,7 @@ func TrafficWithUnits(aircraft []domain.Aircraft, airportCode string, radiusNM f
 		embed.Description = fmt.Sprintf("No visible aircraft are currently within %s of %s.", distance(radiusNM, units), label)
 		return BoundEmbed(embed)
 	}
-	embed.Description = fmt.Sprintf("📍 **NEAR %s**\nWithin %s\n%s", label, distance(radiusNM, units), PageDescription("aircraft", len(copyAircraft), start, end, page, maxPage))
+	embed.Description = fmt.Sprintf("Within **%s** of the airport\n%s", distance(radiusNM, units), PageDescription("aircraft", len(copyAircraft), start, end, page, maxPage))
 	embed.Fields = aircraftRowFieldsWithUnits(copyAircraft[start:end], start, units)
 	embed.Footer = &discord.EmbedFooter{Text: aircraftListFooter(copyAircraft)}
 	return BoundEmbed(embed)
@@ -948,7 +1014,15 @@ func PrivacyWithUnits(disclosure privacy.Disclosure, units domain.UnitSystem) di
 			center = fmt.Sprintf("Airport activity uses published airport %s as its reference point. No external aircraft fallback is configured.", PlainText(disclosure.PublicAirportCode))
 		}
 	}
-	embed.Description = "SkyFeed shares only the data described below. Receiver coordinates, fallback center coordinates, and private site values are not shown or durably stored; fallback coordinates are used only for configured provider requests."
+	if disclosure.AutomaticAirport {
+		center = "Automatic selection uses the receiver position locally. Only a public airport reference is shared."
+		if disclosure.PublicAirportCode != "" {
+			center += " Selected airport " + InlineCode(disclosure.PublicAirportCode) + "."
+		} else {
+			center += " No airport is currently selected."
+		}
+	}
+	embed.Description = "Receiver coordinates stay private. Airport weather lookups use public station codes."
 	embed.Fields = []discord.EmbedField{
 		{Name: "Providers", Value: PlainText(providers), Inline: ptr(false)},
 		{Name: "Public center", Value: center, Inline: ptr(false)},
@@ -976,18 +1050,59 @@ func AircraftWithEnrichment(aircraft domain.Aircraft, snapshot *domain.Snapshot,
 
 func AircraftWithEnrichmentAndUnits(aircraft domain.Aircraft, snapshot *domain.Snapshot, enrichment *domain.Enrichment, route *domain.Route, now time.Time, units domain.UnitSystem) discord.Embed {
 	color := Scope
-	alert := "None"
+	alert := ""
 	if domain.EmergencyActive(aircraft) {
 		color = EmergencyColor
-		alert = "🔴 " + strings.ToUpper(firstNonEmpty(aircraft.Emergency, domain.SquawkMeaning(aircraft.Squawk)))
+		alert = "🔴 " + PlainText(emergencyLabel(aircraft))
 	}
 	identity := firstNonEmpty(aircraft.Callsign, aircraft.Registration, aircraft.ICAO)
-	embed := base("Aircraft • "+PlainText(identity), color, now)
-	embed.Description = Rows(FactRow{Primary: "`" + PlainText(aircraft.ICAO) + "`", Secondary: PlainText(aircraft.Registration)}, FactRow{Primary: PlainText(aircraft.AircraftType)})
-	embed.Fields = []discord.EmbedField{
-		section("📍 Live position", Rows(FactRow{Primary: positionWithUnits(aircraft, units)}, FactRow{Primary: altitudeWithUnits(aircraft, units), Secondary: groundSpeedWithUnits(aircraft, units)})),
-		section("🧭 Movement", Facts("Track "+trackWithCompass(aircraft), verticalRateWithUnits(aircraft, units))),
-		section("📡 Transponder", Facts("Squawk `"+PlainText(valueOr(aircraft.Squawk, "????"))+"`", alert)),
+	embed := base("Aircraft details  ·  "+PlainText(identity), color, now)
+	embed.Description = strings.Join(uniqueStrings([]string{InlineCode(aircraft.ICAO), PlainText(aircraft.Registration), PlainText(aircraft.AircraftType)}), "  ·  ")
+	position := []string{}
+	if aircraft.HasDistance {
+		position = append(position, positionWithUnits(aircraft, units))
+	}
+	if aircraft.HasAltitude || aircraft.OnGround {
+		position = append(position, altitudeWithUnits(aircraft, units))
+	}
+	if aircraft.HasGroundSpeed {
+		position = append(position, groundSpeedWithUnits(aircraft, units))
+	}
+	if len(position) > 0 {
+		label := "📍 Live position"
+		if snapshot != nil && (snapshot.Health.Aircraft.Status == domain.HealthOffline || snapshot.Health.Aircraft.Status == domain.HealthStale || (!snapshot.FetchedAt.IsZero() && now.Sub(snapshot.FetchedAt)+aircraft.Seen > 15*time.Second)) {
+			label = "📍 Last known position"
+		}
+		if aircraft.HasDistance {
+			label += "  ·  From feeder"
+		}
+		embed.Fields = append(embed.Fields, section(label, Facts(position...)))
+	}
+	movement := []string{}
+	if aircraft.HasTrack {
+		movement = append(movement, "Track "+trackWithCompass(aircraft))
+	}
+	if aircraft.HasVerticalRate && !aircraft.OnGround {
+		movement = append(movement, verticalRateWithUnits(aircraft, units))
+	}
+	if len(movement) > 0 {
+		embed.Fields = append(embed.Fields, section("🧭 Movement", Facts(movement...)))
+	}
+	radio := []string{}
+	if aircraft.Squawk != "" {
+		radio = append(radio, "Squawk "+InlineCode(aircraft.Squawk))
+	}
+	if alert != "" {
+		radio = append(radio, alert)
+	}
+	if aircraft.HasRSSI {
+		radio = append(radio, fmt.Sprintf("%.1f dBFS", aircraft.RSSI))
+	}
+	if aircraft.Messages != 0 {
+		radio = append(radio, fmt.Sprintf("%d messages", aircraft.Messages))
+	}
+	if len(radio) > 0 {
+		embed.Fields = append(embed.Fields, section("📡 Transponder", Facts(radio...)))
 	}
 	if route != nil {
 		embed.Fields = append(embed.Fields, section("🗺️ Route", routeText(*route)))
@@ -1000,10 +1115,10 @@ func AircraftWithEnrichmentAndUnits(aircraft domain.Aircraft, snapshot *domain.S
 			if owner := strings.Join(nonEmpty(PlainText(metadata.Owner), PlainText(metadata.OwnerCountry)), " · "); owner != "Unavailable" {
 				embed.Fields = append(embed.Fields, section("🏷️ Operator", owner))
 			}
-			if metadata.ThumbnailURL != "" {
-				embed.Thumbnail = &discord.EmbedResource{URL: metadata.ThumbnailURL}
-			} else if metadata.PhotoURL != "" {
-				embed.Thumbnail = &discord.EmbedResource{URL: metadata.PhotoURL}
+			if thumbnail, ok := SafeHTTPSURL(metadata.ThumbnailURL); ok {
+				embed.Thumbnail = &discord.EmbedResource{URL: thumbnail}
+			} else if photo, ok := SafeHTTPSURL(metadata.PhotoURL); ok {
+				embed.Thumbnail = &discord.EmbedResource{URL: photo}
 			}
 		}
 		if route == nil && enrichment.Route != nil {
@@ -1022,39 +1137,16 @@ func NearbyWithUnits(aircraft []domain.Aircraft, page, pageSize int, now time.Ti
 	if pageSize < 1 {
 		pageSize = DefaultPageSize
 	}
-	copyAircraft := append([]domain.Aircraft(nil), aircraft...)
-	start, end, page, maxPage := PageBounds(len(copyAircraft), page, pageSize)
+	start, end, page, maxPage := PageBounds(len(aircraft), page, pageSize)
 	embed := base("Nearby", Scope, now)
-	if len(copyAircraft) == 0 {
+	if len(aircraft) == 0 {
 		embed.Description = "No current aircraft match this view."
 		return BoundEmbed(embed)
 	}
-	embed.Description = "📡 **LIVE AIRCRAFT**\n" + PageDescription("aircraft", len(copyAircraft), start, end, page, maxPage)
-	embed.Fields = aircraftRowFieldsWithUnits(copyAircraft[start:end], start, units)
-	embed.Footer = &discord.EmbedFooter{Text: aircraftListFooter(copyAircraft)}
+	embed.Description = PageDescription("aircraft", len(aircraft), start, end, page, maxPage)
+	embed.Fields = aircraftRowFieldsWithUnits(aircraft[start:end], start, units)
+	embed.Footer = &discord.EmbedFooter{Text: aircraftListFooter(aircraft)}
 	return BoundEmbed(embed)
-}
-
-func Help(now time.Time, manageGuild bool) discord.Embed {
-	embed := base("Help", Scope, now).WithDescription("👋 **WHAT WOULD YOU LIKE TO DO?**\nStart with a task below. SkyFeed shows a quick answer first and keeps deeper details behind controls.")
-	embed.Fields = []discord.EmbedField{
-		section("✈️ Explore aircraft", "`/nearby` `/traffic` `/aircraft` `/route` `/airport`\n`/airline` `/squawk` `/emergency` `/top live` `/top traffic`"),
-		section("🔔 Alerts", "Use `/watch` for personal rules. Operators can configure server delivery with `/alerts`."),
-		section("📊 Reports & health", "`/status` `/feeder` `/reports` `/privacy`"),
-		section("🛡️ Moderation", "Authorized moderators can warn, timeout, kick, ban, and review case history with `/moderation`. SkyFeed Admins with Manage Messages can securely delete a message by link, ID, or its context menu."),
-		section("⚙️ Preferences", "Use `/preferences units` to choose imperial, aviation, or metric values for your own views."),
-	}
-	if manageGuild {
-		embed.Fields = append(embed.Fields, section("🔧 Administration", "Use `/settings`, `/feeders`, and `/audit` for server configuration and diagnostics. Role changes also require Manage Roles."))
-	}
-	return BoundEmbed(embed)
-}
-
-func freshnessLabel(age time.Duration) string {
-	if age > 15*time.Second {
-		return "stale"
-	}
-	return "live"
 }
 
 func Alert(alert domain.Alert) discord.Embed {
@@ -1241,8 +1333,19 @@ func badge(status domain.HealthStatus) string {
 	}
 }
 
+func healthLines(health domain.Health) string {
+	lines := []string{"**Aircraft** " + sourceLabel(health.Aircraft)}
+	if health.Receiver.Status != domain.HealthDisabled {
+		lines = append(lines, "**Receiver** "+sourceLabel(health.Receiver))
+	}
+	if health.Stats.Status != domain.HealthDisabled {
+		lines = append(lines, "**Statistics** "+sourceLabel(health.Stats))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func sourceLabel(health domain.SourceHealth) string {
-	label := badge(health.Status) + " " + strings.ToUpper(string(health.Status))
+	label := badge(health.Status) + " " + valueOr(string(health.Status), "waiting")
 	if health.ErrorClass != "" {
 		label += " (`" + Truncate(health.ErrorClass, 48) + "`)"
 	}
@@ -1284,13 +1387,14 @@ func verticalRateWithUnits(aircraft domain.Aircraft, units domain.UnitSystem) st
 	if !aircraft.HasVerticalRate {
 		return "Unknown"
 	}
-	arrow := "→"
-	if aircraft.VerticalRateFPM > 64 {
-		arrow = "↑"
-	} else if aircraft.VerticalRateFPM < -64 {
+	if aircraft.VerticalRateFPM >= -64 && aircraft.VerticalRateFPM <= 64 {
+		return "Level"
+	}
+	arrow := "↑"
+	if aircraft.VerticalRateFPM < 0 {
 		arrow = "↓"
 	}
-	return arrow + " " + unitsFor(units).verticalRateFPM(aircraft.VerticalRateFPM)
+	return arrow + " " + strings.TrimLeft(unitsFor(units).verticalRateFPM(aircraft.VerticalRateFPM), "+-")
 }
 
 func distance(valueNM float64, units domain.UnitSystem) string {
@@ -1310,7 +1414,22 @@ func conciseDuration(value time.Duration) string {
 	if value < time.Second {
 		return "<1s"
 	}
-	return value.Round(time.Second).String()
+	value = value.Round(time.Second)
+	if value >= time.Hour {
+		hours := int(value / time.Hour)
+		minutes := int(value % time.Hour / time.Minute)
+		if minutes == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	}
+	if value >= time.Minute {
+		if value%time.Minute == 0 {
+			return fmt.Sprintf("%dm", int(value/time.Minute))
+		}
+		return fmt.Sprintf("%dm %ds", int(value/time.Minute), int(value%time.Minute/time.Second))
+	}
+	return value.String()
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1388,9 +1507,9 @@ func metricValueWithUnits(aircraft domain.Aircraft, metric string, units domain.
 		return fmt.Sprintf("%d msgs", aircraft.Messages)
 	case "signal":
 		if !aircraft.HasRSSI {
-			return "Unknown"
+			return "Signal unavailable"
 		}
-		return fmt.Sprintf("%.1f dBm", aircraft.RSSI)
+		return fmt.Sprintf("%.1f dBFS", aircraft.RSSI)
 	default:
 		return positionWithUnits(aircraft, units)
 	}
@@ -1403,14 +1522,28 @@ func section(name, value string) discord.EmbedField {
 func aircraftRowFieldsWithUnits(aircraft []domain.Aircraft, startIndex int, units domain.UnitSystem) []discord.EmbedField {
 	fields := make([]discord.EmbedField, 0, len(aircraft))
 	for index, item := range aircraft {
-		name := fmt.Sprintf("%d. %s", startIndex+index+1, PlainText(firstNonEmpty(item.Callsign, item.Registration, item.ICAO)))
-		freshness := "live"
-		if item.Seen > 15*time.Second {
-			freshness = "stale"
+		identity := firstNonEmpty(item.Callsign, item.Registration, item.ICAO)
+		name := fmt.Sprintf("%02d   %s", startIndex+index+1, Truncate(PlainText(identity), 40))
+		if item.HasDistance {
+			name += "   ·   " + distance(item.DistanceNM, units) + " " + compass(item.BearingDegrees)
 		}
-		value := Facts("`"+PlainText(item.ICAO)+"`", positionWithUnits(item, units)) + "\n" +
-			Facts(altitudeWithUnits(item, units), groundSpeedWithUnits(item, units), verticalRateWithUnits(item, units)) + "\n" +
-			Facts("Age "+conciseDuration(item.Seen), strings.ToUpper(freshness))
+		if domain.EmergencyActive(item) {
+			name = "🔴 " + name + " · Emergency"
+		}
+		data := []string{}
+		if identity != item.ICAO {
+			data = append(data, InlineCode(item.ICAO))
+		}
+		if facts := flightFacts(item, units); facts != "" {
+			data = append(data, facts)
+		}
+		if item.Seen > 15*time.Second {
+			data = append(data, "Stale · "+conciseDuration(item.Seen)+" old")
+		}
+		value := strings.Join(data, "  ·  ")
+		if value == "" {
+			value = "Waiting for flight details"
+		}
 		fields = append(fields, section(name, value))
 	}
 	return fields
@@ -1445,17 +1578,17 @@ func emergencyRowFieldsWithUnits(aircraft []domain.Aircraft, startIndex int, uni
 
 func providerFooter(snapshot *domain.Snapshot, enrichment *domain.Enrichment, route *domain.Route, now time.Time) string {
 	parts := make([]string, 0, 5)
-	if snapshot != nil && snapshot.ActiveProvider.Known() {
-		parts = append(parts, "live "+string(snapshot.ActiveProvider))
+	if snapshot != nil && (snapshot.ActiveProvider.Known() || snapshot.FeederID == domain.FeederAll) {
+		parts = append(parts, liveSource(snapshot))
 	} else {
-		parts = append(parts, "live provider unknown")
+		parts = append(parts, "Source unavailable")
 	}
 	if snapshot != nil && !snapshot.FetchedAt.IsZero() {
 		age := now.Sub(snapshot.FetchedAt)
 		if age < 0 {
 			age = 0
 		}
-		parts = append(parts, "snapshot age "+conciseDuration(age))
+		parts = append(parts, "Snapshot "+conciseDuration(age)+" old")
 	}
 	if enrichment != nil && enrichment.Found {
 		label := "ADSBDB enrichment"
@@ -1496,9 +1629,6 @@ func aircraftProviderFooter(aircraft domain.Aircraft, snapshot *domain.Snapshot,
 	}
 	if aircraft.Provider.Known() {
 		fallback.ActiveProvider = aircraft.Provider
-	}
-	if fallback.FetchedAt.IsZero() && aircraft.Seen >= 0 {
-		fallback.FetchedAt = now.Add(-aircraft.Seen)
 	}
 	return providerFooter(&fallback, enrichment, route, now)
 }
