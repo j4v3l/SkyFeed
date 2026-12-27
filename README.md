@@ -23,7 +23,7 @@ enrichment stay off the ingest critical path.
 
 Public policy pages: [Terms](https://j4v3l.github.io/SkyFeed/legal/terms/) · [Privacy](https://j4v3l.github.io/SkyFeed/legal/privacy/)
 
-The [v0.2.0 preview](docs/releases/v0.2.0.md) adds automatic airport selection,
+The [v0.2.1 preview](docs/releases/v0.2.1.md) includes automatic airport selection,
 private radar, redesigned Discord cards and [ADSB-NIX administration](docs/administration.md).
 **Before upgrading**, record `/settings roles list` and create a database
 backup with the installed version. Read the [upgrade and rollback guide](docs/release-readiness.md).
@@ -543,13 +543,13 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.ya
 ```
 
 After completing the [upgrade rehearsal](docs/release-readiness.md#upgrade-rehearsal),
-use the preview tag or pin the [release digest](https://github.com/j4v3l/SkyFeed/releases/tag/v0.2.0).
+use the preview tag or pin the [release digest](https://github.com/j4v3l/SkyFeed/releases/tag/v0.2.1).
 For a fresh volume see [Linux Compose permissions](docs/operations.md#linux-compose-permissions)
 first. Never run an older binary against a newer schema without a tested
 rollback plan.
 
 ```sh
-SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.2.0 docker compose --env-file .env -f deploy/compose.yaml up -d
+SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.2.1 docker compose --env-file .env -f deploy/compose.yaml up -d
 SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed@sha256:RELEASE_DIGEST docker compose --env-file .env -f deploy/compose.yaml up -d
 ```
 

@@ -39,7 +39,7 @@ Add the flake input and import the module:
 
 ```nix
 {
-  inputs.skyfeed.url = "github:j4v3l/SkyFeed/v0.2.0";
+  inputs.skyfeed.url = "github:j4v3l/SkyFeed/v0.2.1";
 
   # configuration.nix
   imports = [ inputs.skyfeed.nixosModules.default ];
@@ -176,7 +176,7 @@ NixOS uses `/etc/skyfeed/skyfeed.env` instead of the repo-root `.env` used by Do
 | `SKYFEED_AIRCRAFT_POLL` | same | same | Default `1s` |
 | `SKYFEED_METADATA_POLL` | same | same | Default `30s` |
 | `SKYFEED_AIRCRAFT_PROVIDER_ORDER` | same | same | e.g. `readsb,airplanes-live` |
-| `SKYFEED_PUBLIC_CENTER_*` | same | same | On dev use `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=auto` and omit latitude and longitude for local readsb. External fallback requires a fixed public center. |
+| `SKYFEED_PUBLIC_CENTER_*` | same | same | On v0.2.0 or later use `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=auto` and omit latitude and longitude for local readsb. External fallback requires a fixed public center. |
 | `SKYFEED_DOMESTIC_COUNTRY_ISO` | same | same | Optional country override. Automatic mode follows the selected airport country |
 | `SKYFEED_AIRPLANES_LIVE_*` | same | same | Radius, timeout, poll |
 | `SKYFEED_DATABASE_PATH` | `/var/lib/skyfeed/skyfeed.db` | `/var/lib/skyfeed/skyfeed.db` | Module sets default if omitted |

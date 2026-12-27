@@ -3,6 +3,15 @@
 Notable user-facing changes are recorded here. SkyFeed follows semantic
 versioning after the first public preview.
 
+## 0.2.1 - 2026-12-27
+
+### Fixed
+
+- The container's revision label now identifies the promoted release commit.
+  Both executables report the image creation timestamp. The release workflow
+  checks those values against the published digest before signing.
+- The bot and agent behave as in v0.2.0. No additional migrations are needed.
+
 ## 0.2.0 - 2026-12-27
 
 ### Added
