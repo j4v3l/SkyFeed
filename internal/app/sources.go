@@ -87,6 +87,7 @@ func localPublisher(manager *state.FeederManager, metrics *telemetry.Metrics, he
 		}
 		metrics.ObserveSnapshot(len(snapshot.Aircraft), age)
 		metrics.SetActiveAircraftProvider(snapshot.ActiveProvider)
+		healthState.SetSource(snapshot.ActiveProvider, snapshot.FetchedAt)
 		metrics.SetSourceHealth(snapshot.Health)
 		healthState.SetComponent("aircraft_source", string(snapshot.Health.Aircraft.Status), sourceHealthMessage(snapshot.Health.Aircraft))
 		healthState.SetComponent("receiver_source", string(snapshot.Health.Receiver.Status), sourceHealthMessage(snapshot.Health.Receiver))

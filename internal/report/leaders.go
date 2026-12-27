@@ -27,10 +27,14 @@ type LiveLeaders struct {
 
 func SelectLiveLeaders(snapshot *domain.Snapshot, now time.Time) LiveLeaders {
 	var leaders LiveLeaders
-	if snapshot == nil {
+	if snapshot == nil || snapshot.Health.Aircraft.Status == domain.HealthStale || snapshot.Health.Aircraft.Status == domain.HealthOffline || snapshot.Health.Aircraft.Status == domain.HealthDisabled {
 		return leaders
 	}
-	publicationAge := now.Sub(snapshot.PublishedAt)
+	sample := snapshot.FetchedAt
+	if sample.IsZero() {
+		sample = snapshot.PublishedAt
+	}
+	publicationAge := now.Sub(sample)
 	if publicationAge < 0 {
 		publicationAge = 0
 	}

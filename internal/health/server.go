@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/j4v3l/SkyFeed/internal/domain"
 	"github.com/j4v3l/SkyFeed/internal/privacy"
 )
 
@@ -29,6 +30,9 @@ type State struct {
 	parts      map[string]Component
 	privacy    privacy.Disclosure
 	hasPrivacy bool
+	provider   domain.ProviderID
+	fetched    time.Time
+	discord    func() DiscordStatus
 }
 
 func NewState(now time.Time) *State {
@@ -192,6 +196,11 @@ func (s *Server) Run(ctx context.Context) error {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/status", func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(writer).Encode(s.state.Status(time.Now()))
+	})
 	mux.HandleFunc("GET /livez", func(writer http.ResponseWriter, _ *http.Request) {
 		s.writeStatus(writer, s.state.live.Load())
 	})

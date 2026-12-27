@@ -111,6 +111,7 @@
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-service = import ./nix/tests/service.nix { inherit self pkgs; };
+          nixos-administration = import ./nix/tests/administration.nix { inherit self pkgs; };
         }
       );
     };

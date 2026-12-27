@@ -17,13 +17,16 @@ import (
 
 // doctor emits only known labels, configuration key names and fixed advice.
 // Never print raw configuration errors, HTTP responses or source metadata.
-func (cli CLI) doctor(ctx context.Context) int {
+func (cli CLI) doctor(ctx context.Context, jsonMode bool) int {
 	keys := map[string]bool{}
 	cfg, err := config.LoadWith(func(key string) (string, bool) {
 		keys[key] = true
 		return cli.LookupEnv(key)
 	}, cli.ReadFile)
 	if err != nil {
+		if jsonMode {
+			return cli.writeCheck("configuration", "invalid_configuration", ExitUsage)
+		}
 		label := "configuration"
 		if first := strings.Fields(err.Error()); len(first) > 0 {
 			key := strings.TrimSuffix(first[0], ":")
@@ -34,61 +37,73 @@ func (cli CLI) doctor(ctx context.Context) int {
 		fmt.Fprintln(cli.Stderr, "FAIL", label, "— check the setting and mounted token with skyfeed config check locally.")
 		return ExitUsage
 	}
-	fmt.Fprintln(cli.Stdout, "PASS configuration and token file")
+	var report diagnosticReport
 	status := ExitSuccess
-	check := func(label, action string) {
+	check := func(name, label, code, action string) {
+		if code != "ok" {
+			status = ExitRuntime
+		}
+		if jsonMode {
+			report.add(name, code)
+			return
+		}
 		if action == "" {
 			fmt.Fprintln(cli.Stdout, "PASS", label)
 			return
 		}
 		fmt.Fprintln(cli.Stderr, "FAIL", label, "—", action)
-		status = ExitRuntime
 	}
+	check("configuration", "configuration and token file", "ok", "")
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	receiver := readsb.NewClient(cfg.ADSB.BaseURL, readsbTimeout)
 	frame, err := receiver.FetchAircraft(ctx)
-	action := sourceAdvice(err)
+	code, action := sourceAdvice(err)
 	if err == nil {
 		freshness, _ := state.SourceFreshness(frame.FetchedAt, frame.Value.GeneratedAt, cfg.ADSB.AircraftPoll)
 		if freshness != domain.HealthHealthy {
-			action = "Check receiver time synchronization and whether aircraft.json is updating."
+			code, action = "stale", "Check receiver time synchronization and whether aircraft.json is updating."
 		}
 	}
-	check("aircraft.json", action)
+	check("aircraft", "aircraft.json", code, action)
 	_, err = receiver.FetchReceiver(ctx)
-	check("receiver.json", sourceAdvice(err))
+	code, action = sourceAdvice(err)
+	check("receiver", "receiver.json", code, action)
 	_, err = receiver.FetchStats(ctx)
-	check("stats.json", sourceAdvice(err))
+	code, action = sourceAdvice(err)
+	check("stats", "stats.json", code, action)
 	probe, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
 	live, ready, healthy, err := health.Inspect(probe, cfg.HealthAddr)
 	switch {
 	case err != nil:
-		check("service", "Check that SkyFeed is running in this network namespace and SKYFEED_HEALTH_ADDR serves /healthz.")
+		check("service", "service", "unreachable", "Check that SkyFeed is running in this network namespace and SKYFEED_HEALTH_ADDR serves /healthz.")
 	case !live:
-		check("service", "SkyFeed is stopping or offline. Check the service supervisor.")
+		check("service", "service", "offline", "SkyFeed is stopping or offline. Check the service supervisor.")
 	case !ready:
-		check("service", "SkyFeed is starting. Check initialization and source connectivity if this persists.")
+		check("service", "service", "not_ready", "SkyFeed is starting. Check initialization and source connectivity if this persists.")
 	case !healthy:
-		check("service", "Inspect the local /healthz component states for degraded services.")
+		check("service", "service", "degraded", "Inspect the local /healthz component states for degraded services.")
 	default:
-		check("service live, ready and healthy", "")
+		check("service", "service live, ready and healthy", "ok", "")
+	}
+	if jsonMode {
+		return cli.writeReport(report, status)
 	}
 	return status
 }
 
-func sourceAdvice(err error) string {
+func sourceAdvice(err error) (string, string) {
 	if err == nil {
-		return ""
+		return "ok", ""
 	}
 	switch source.ClassifyError(err) {
 	case source.ErrorStatus:
-		return "Check the /data path and receiver HTTP access."
+		return "http_status", "Check the /data path and receiver HTTP access."
 	case source.ErrorPayload:
-		return "Check readsb JSON format and response size."
+		return "invalid_payload", "Check readsb JSON format and response size."
 	default:
-		return "Check SKYFEED_ADSB_BASE_URL, local DNS and receiver connectivity."
+		return "unreachable", "Check SKYFEED_ADSB_BASE_URL, local DNS and receiver connectivity."
 	}
 }
 
