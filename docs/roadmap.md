@@ -5,13 +5,13 @@ title: Roadmap
 
 # Roadmap
 
-All eight priorities from the previous roadmap are on `dev`. The latest
-published preview is still [v0.1.3](releases/v0.1.3.md). To try the new
-commands, build `dev` and sync command schema 20 in a development guild.
+All eight priorities from the previous roadmap are in the
+[v0.2.0 preview](releases/v0.2.0.md). To try the new commands, sync
+command schema 22 in a development guild.
 Read the [upgrade and acceptance checklist](release-readiness.md) before
 using an existing database.
 
-## Implemented on dev
+## Implemented in v0.2.0
 
 | Priority | How to try it | What to expect |
 | --- | --- | --- |

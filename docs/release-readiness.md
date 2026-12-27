@@ -5,8 +5,8 @@ title: Release readiness
 
 # Release readiness
 
-The [eight roadmap features](roadmap.md) are in the development build.
-The published preview remains v0.1.3. The checks below separate repeatable
+The [v0.2.0 preview](releases/v0.2.0.md) includes all [eight roadmap features](roadmap.md).
+The checks below separate repeatable
 lab results from work that requires the operator's hardware and accounts.
 
 ## Upgrade rehearsal
@@ -19,10 +19,14 @@ lab results from work that requires the operator's hardware and accounts.
    With read-only media, add an absolute writable working directory. The check
    migrates a temporary copy. It never opens the live database.
 3. Restore the backup into an isolated test volume. Run `skyfeed migrate`
-   there. The development schema is 18. Migrations 016–018 add optional
+   there. The v0.2.0 schema is 19. Migrations 016–018 add optional
    quiet hours, minute coverage for hourly reports and personal dashboards.
    A legacy hour has unknown coverage. Existing member units are preserved.
-4. In a development guild, run `skyfeed commands sync` for command schema 20
+   Migration 019 adds the server revision, live layout, role handoff state
+   and retry receipts. Record the three bindings and review the
+   [role ownership procedure](administration.md#let-skyfeed-manage-roles)
+   before starting any version with startup pins.
+4. In a development guild, run `skyfeed commands sync` for command schema 22
    and use a single bot instance. Check `skyfeed doctor` against a running
    service and receiver. Verify that the shared dashboard and existing rules
    still work before trying new commands.
@@ -40,6 +44,30 @@ lab results from work that requires the operator's hardware and accounts.
 | Published-image recovery | An isolated database created with the [v0.1.3 image](https://github.com/j4v3l/SkyFeed/releases/tag/v0.1.3) migrated from 15 to 18. Tests verified both backups, restored to an empty volume, rejected a corrupt file, rolled back to 15 and restored 18 again. | Synthetic rows and file replacement only. Real token validity, Discord delivery and production recovery remain open. |
 | Agent lifecycle | A local HTTPS reverse proxy exercised a single-use invitation, signed delivery, restart, key revocation, replacement and credential reload. | The operator's private network and a real contributor remain untested. |
 | Load | A [15-minute synthetic run](performance.md#community-exercise-results) exercised 100 feeders, 500 watches and the track limit. | The full service, storage and external services require a separate measurement. |
+
+## Local administration rehearsal
+
+On 26 December 2026 the local development builds passed `make check`,
+the Linux ARM64 Go suite under emulation, and both ADSB-NIX dashboards'
+139 checks with the optional socket rehearsal. Each station worker suite
+passed 113 tests. The [interactive preview](administration.md#try-the-editor-in-chromium)
+also passed a disposable channel edit, readback, mobile resize and cleanup.
+An isolated x86-64 NixOS VM ran the live-mode dashboard
+API with a synthetic station, Discord adapter, token and SQLite data.
+The VM rejected an unauthorized peer in the socket group, exercised the
+role handoff and confirmed intentionally empty tiers after a restart.
+It restored the old database, used the v0.1.3 CLI and startup bindings
+in a separate generation, then successfully upgraded again.
+
+These are development checks. Production administration still needs a
+dedicated Discord server and the owner's consent before rollout.
+
+## Administration acceptance
+
+- [ ] Run the isolated socket and [combined station tests](administration.md#test-locally) on the release candidate.
+- [ ] Use a dedicated Discord server. Verify inspection as a linked member, edit one binding through Discord and a separate setting on the station, and verify both readbacks.
+- [ ] Revoke access between review and apply, verify the denial and check the recovery path. Rehearse downgrade and restore before an ownership change.
+- [ ] With the server owner’s prior approval, send one explicitly confirmed test. Keep production writes off until the owner accepts the pilot and opts in.
 
 ## Operator acceptance before stable release
 

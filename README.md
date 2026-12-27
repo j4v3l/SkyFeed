@@ -23,10 +23,10 @@ enrichment stay off the ingest critical path.
 
 Public policy pages: [Terms](https://j4v3l.github.io/SkyFeed/legal/terms/) · [Privacy](https://j4v3l.github.io/SkyFeed/legal/privacy/)
 
-The [v0.1.3 preview](docs/releases/v0.1.3.md) is the latest published image.
-The [roadmap](docs/roadmap.md) lists the eight additions on `dev`, including
-private dashboards and watch previews. Check [upgrade and rollback](docs/release-readiness.md)
-before migrating an existing installation.
+The [v0.2.0 preview](docs/releases/v0.2.0.md) adds automatic airport selection,
+private radar, redesigned Discord cards and [ADSB-NIX administration](docs/administration.md).
+**Before upgrading**, record `/settings roles list` and create a database
+backup with the installed version. Read the [upgrade and rollback guide](docs/release-readiness.md).
 
 ## Table of contents
 
@@ -37,6 +37,7 @@ before migrating an existing installation.
 - [Route and airport enrichment](#route-and-airport-enrichment)
 - [Interesting aircraft](#interesting-aircraft-plane-alert-db)
 - [Operations](#operations)
+- [Station administration](#station-administration)
 - [Nix / NixOS](#nix--nixos)
 - [Development](#development-and-performance)
 - [Contributing & support](#contributing--support)
@@ -50,11 +51,11 @@ In the [Discord Developer Portal](https://discord.com/developers/applications),
 install the app with the `bot` and `applications.commands` scopes. Grant only
 View Channels, Send Messages, Embed Links, Read Message History, Moderate
 Members, Kick Members, and Ban Members as needed. Add Manage Messages for
-message deletion and Attach Files for track images. Leave Administrator,
+message deletion and Attach Files for radar and track images. Leave Administrator,
 Manage Roles and the Message Content intent disabled. Place the SkyFeed bot
 role above every member role it may moderate.
 
-For a new Linux Compose installation on `dev`, install the `acl` package if
+For a new Linux Compose installation, install the `acl` package if
 needed. In Bash, save the token without putting it in shell history.
 
 ```bash
@@ -73,12 +74,12 @@ Edit `.env` locally. Use a stable receiver IP or ordinary LAN DNS hostname and
 leave the base URL ending in `/data`; do not assume `.local` mDNS works in the
 CGO-disabled image.
 
-The example profile uses only `readsb` for live aircraft. Append
-`airplanes-live` only after confirming its current availability and terms. KPBI
-is the initial public weather/activity center. Discord, structured logs, health
-JSON, and metrics expose only the airport code (`KPBI`), never the configured
-center coordinates. Change `SKYFEED_PUBLIC_CENTER_*` only when you deliberately
-choose a different published airport reference—not a private receiver site.
+The example uses local `readsb` for aircraft. It automatically
+chooses a public airport for the local panel if the receiver reports a
+position. The airport code and city can reveal your general area. To opt out,
+set `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=` and leave both coordinates blank.
+Enabling the optional airplanes.live fallback requires a fixed public airport
+and [provider access](docs/providers.md).
 
 The Linux helper below replaces the new token file's access ACL. It grants
 the mapped container user read access, including with rootless Docker.
@@ -103,18 +104,47 @@ then add an explicit container host mapping without relying on mDNS.
 
 ### Local airport weather and activity
 
-`SKYFEED_PUBLIC_CENTER_AIRPORT_CODE`, latitude, and longitude also enable the
-local-airport panel. This works with a readsb-only setup; `airplanes.live` is
-optional. Use the published location of the airport, never your receiver's
-location. The live dashboard includes a concise weather/activity update, and
-`/airport CODE` offers a mobile-friendly overview with **Weather report** and
-**Arrivals & departures** buttons.
+Choose a reference for the local station.
 
-SkyFeed labels a movement only after three compatible local ADS-B samples. It
-uses distance from the airport, heading, motion toward/away, altitude,
-climb/descent, speed, and ground state to identify a *likely approach*, *likely
-departure*, or *likely landing*. These are useful local trends—not an official
-runway, arrival, or departure feed.
+| Mode | Configuration | Result |
+|---|---|---|
+| Automatic | `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=auto`, empty latitude and longitude, `readsb` only | Finds the closest catalog airport within 100 nautical miles of the local receiver. |
+| Fixed | A four-letter ICAO code and both published airport coordinates | Keeps that airport even when the receiver moves. Required for external point queries. |
+| Off | Explicitly empty code and coordinates | No automatic public center. You can still look up a specific airport. |
+
+Automatic selection uses the local `receiver.json` position and a bundled
+[OurAirports catalog](internal/airports/README.md). It makes no geolocation
+request. Medium and large scheduled-service airports qualify. The first valid
+report selects an airport. A change needs two distinct consecutive metadata
+reports. Missing or stale positions and locations beyond the limit clear the
+selection. Other feeders, aircraft tracks and Discord users cannot move it.
+The example `.env` enables automatic selection. With no airport variables,
+selection stays off. Older v0.1.3 installations require a fixed center.
+
+Open `/airport`, `/radar` or `/traffic` with no airport to use the selected
+feeder's reference. The all-feeders view uses the local station's public
+airport. An empty `/airport` lookup is private. To share an airport card,
+type a city and select an autocomplete result, or enter an ICAO
+or IATA code. From `/help`, choose **Find airport**. From an airport card, use
+**Switch airports → Find another airport**. Searches match city and airport
+names locally, including unaccented spellings like `Sao Paulo`. The selection
+opens a private card and leaves the shared airport unchanged. If the receiver
+has no usable position, the bot offers this search instead.
+The airport card offers weather, raw METAR and TAF reports,
+nearby airports and, where configured, inferred arrivals and departures.
+SkyFeed checks at least three compatible local ADS-B observations for a
+likely approach, departure or landing. Confirm status with the airport or airline.
+
+The private `/radar` map is north up. It opens at 25 NM and zooms from 1 to
+250 NM. Each ring is one quarter of the selected radius. Planes indicate
+reported ground track, dots lack a track and squares are on the ground.
+The map and traffic list use positions up to 30 seconds old, measured from
+the selected **public airport**. They show only aircraft in the selected
+feed. The map plots the closest 150 and offers a picker for the closest 25.
+Filter by flight phase or open the paged list to inspect more aircraft.
+Refresh to request a new snapshot. If Discord rejects the image because of
+permissions or upload size, the text and traffic controls stay available.
+The plot is for spotting only.
 
 Guild-scoped development commands synchronize idempotently at startup. A
 release operator may set `SKYFEED_DISCORD_GLOBAL_COMMANDS=true` after first
@@ -132,8 +162,8 @@ metrics bind only to `127.0.0.1:9090` on the host.
 
 ## Discord interface
 
-The `dev` build registers `/status`, `/nearby`, `/dashboard`, `/aircraft`, `/route`, `/airport`,
-`/airline`, `/squawk`, `/emergency`, `/traffic`, `/top live`, `/top traffic`,
+SkyFeed registers `/status`, `/nearby`, `/dashboard`, `/aircraft`, `/route`, `/airport`,
+`/airline`, `/squawk`, `/emergency`, `/traffic`, `/radar`, `/top live`, `/top traffic`,
 `/privacy`, `/preferences units`, `/watch`, `/alerts`, `/reports`, `/audit`,
 `/feeder`, `/feeders`, `/settings`, `/moderation`, and `/help`, plus **Lookup
 aircraft** and **Delete with SkyFeed** message context menus. Aircraft results
@@ -142,7 +172,7 @@ row contains **Details**, **Refresh**, and **Close**; an invoker-bound **More
 aircraft actions…** menu offers Track, Watch, and Route & weather when those
 actions are available. Track plots are generated locally from a bounded,
 memory-only 15-minute history and are never written to SQLite.
-On `dev`, choose **Feeder handoffs** from the aircraft menu for a private
+Choose **Feeder handoffs** from the aircraft menu for a private
 community timeline. It groups five-second samples by reporting receivers,
 marks overlapping coverage and sampling gaps, and shows only enabled,
 approved names. A sampling gap can reflect a missed update. These changes
@@ -150,9 +180,19 @@ cannot prove an aircraft's route. The same in-memory track store holds up to
 5,000 aircraft, 12 recent coverage intervals per aircraft and eight names per
 interval. History expires after 15 minutes.
 
-Nearby pages and component sessions expire. Buttons, select menus, HTTPS link
-buttons, modals, and autocomplete use opaque versioned session IDs. Settings
-and durable administration are private; allowed mentions default to none.
+Use the buttons on the shared radar and leaders posts for private views.
+Each click checks the current Discord message and channel bindings. The
+`/help` guide links to flights, airport weather, radar and your dashboard.
+Its personal settings menu can save your display units. Pick a flight from
+a list to open a private card, then choose a route airport for weather.
+Interactive views expire after 15 minutes. Controls check the original
+member, channel and server. Messages suppress mentions by default.
+
+Run `make preview` to build `dist/skyfeed-preview.html`. Open it directly
+in a browser to try sample cards, narrow layouts and light mode without
+credentials or a running bot. The preview uses synthetic data and the
+bot's real Discord payloads. It approximates the Discord client. Links,
+watch creation and preference writes stay inactive.
 
 Use `/preferences units` to choose personal Imperial, Aviation, or Metric
 measurements. Imperial is the default and uses miles, feet, miles per hour,
@@ -174,13 +214,21 @@ your selected scope. Use `/dashboard reset` to delete the saved filters.
 These controls leave `/nearby`, the shared live dashboard and your watches
 unchanged.
 
-On `dev`, try `/watch preview kind:callsign-prefix value:SKY` and select a
+Try `/watch preview kind:callsign-prefix value:SKY` and select a
 feeder. The private response explains the match and shows up to five examples.
+It also shows quiet hours, rule and category cooldowns, server pauses and
+applicable squawk mutes. SkyFeed checks Discord permissions before showing
+the destination. A hidden or unverified destination stays unnamed.
 Operator, owner and type previews check up to 2,000 visible aircraft against
-fresh cached metadata. No provider request, rule, alert or cooldown is created
-by the preview. **Save personal watch** is available for five minutes. A
+fresh cached metadata. Previews skip external aircraft lookups and leave
+rules, alerts and cooldowns untouched. **Save personal watch** is available for five minutes. A
 personal rule belongs to its creator and can produce a match in the configured
 server alerts channel. Operators can still use `/watch add server:true`.
+
+Each server can enable up to 500 personal and server watches combined.
+Disable or remove a watch to free a slot. Disabled watches remain searchable.
+The private `/audit` command shows capacity and flags older databases above
+the limit. Routine squawk mutes and server pauses leave emergency alerts active.
 
 Set a daily pause with `/preferences quiet-hours start:22:00 end:07:00 timezone:America/New_York`.
 Omitting the zone uses UTC. The start is inclusive and the end is exclusive.
@@ -213,7 +261,11 @@ action:
 ```
 
 Set `SKYFEED_DISCORD_ADMIN_ROLE_ID`, `SKYFEED_DISCORD_OPERATOR_ROLE_ID`, and
-`SKYFEED_DISCORD_MODERATOR_ROLE_ID` in `.env` to auto-bind these on startup.
+`SKYFEED_DISCORD_MODERATOR_ROLE_ID` only for mappings the host should
+enforce on every startup. A pinned tier is read-only in Discord
+and on the station. Follow the [role handoff](docs/administration.md#let-skyfeed-manage-roles)
+before removing startup IDs. Record the current bindings and back up the
+database with the installed version before the first upgrade.
 Configure channel permissions in Discord using the
 [role and channel guide](docs/operations.md#channel-access-by-role). Grant `@SkyFeed Admin` **Manage Roles** and **Manage
 Messages** so admins can assign Operator and Moderator roles and approve
@@ -251,7 +303,7 @@ Configure durable channel IDs with `/settings channels`. Names such as
 treated as identifiers.
 Daily and weekly report schedules are delivered by the bounded outbound
 scheduler and record their last successful run to prevent restart duplicates.
-On `dev`, Operators with Manage Server can use `/reports compare` for the last
+Operators with Manage Server can use `/reports compare` for the last
 two completed hours, days, or Monday-to-Sunday weeks in UTC. Choose a feeder
 or the community view. The private result counts repeated sightings, messages,
 peak tracked aircraft and emergency events. It cannot count unique aircraft.
@@ -262,8 +314,8 @@ in sampling frequency can affect the totals.
 
 The reports destination also holds one persistent **Live flight leaders** card.
 It is edited every five minutes by default and shows the fastest, slowest,
-highest, and lowest fresh airborne aircraft across the deduplicated community
-view. Set `SKYFEED_FLIGHT_LEADERS_INTERVAL=0` to disable it, or choose an
+highest, and lowest airborne aircraft observed in the last 15 seconds. The
+card groups records by aircraft, so one flight can hold multiple rankings. Set `SKYFEED_FLIGHT_LEADERS_INTERVAL=0` to disable it, or choose an
 interval from `1m` through `1h`.
 Operator, owner, and aircraft-type watch rules are visibly best-effort and use
 only asynchronously cached ADSBDB metadata; they can never become emergencies.
@@ -292,7 +344,7 @@ the local receiver or an invited feeder and persists it across restarts;
 option. Other actions set the public airport/weather station, pause, rotate,
 revoke, or test a feeder. Ordinary members see only approved public summaries.
 
-On `dev`, admins can use `/feeders reliability` for a private, paginated
+Admins can use `/feeders reliability` for a private, paginated
 dashboard. It shows delivery uptime since each feeder's first fresh frame,
 gaps beyond two minutes of silence, and when delivery last recovered. An
 empty but fresh frame counts. Repeated frames and stale data do not. Counters
@@ -340,21 +392,21 @@ as your only aircraft source if your access requires one. SkyFeed limits point
 requests to one per second and caps the configured radius at 250 NM. Review
 [provider requirements](docs/providers.md) before enabling fallback.
 
-When airplanes.live is active, Discord and logs identify the public center by
-airport code only (for example `KPBI`). Center latitude and longitude exist
-only in local configuration and outbound provider requests; they are not stored
-in SQLite, rendered in embeds, emitted in metrics labels, or written to health
-JSON.
+A fixed public airport center can be stored with its feeder in SQLite.
+External point queries use those public coordinates and a radius. The
+automatic selection is held in memory. Receiver coordinates stay local
+and are excluded from Discord, health JSON and metrics.
 
-Disable external aircraft fallback immediately by removing `airplanes-live` from
-`SKYFEED_AIRCRAFT_PROVIDER_ORDER` or by clearing the public-center settings and
-recreating the container.
+To disable external aircraft fallback, set
+`SKYFEED_AIRCRAFT_PROVIDER_ORDER=readsb` and recreate the container. You can
+then use a fixed center, opt into automatic selection, or clear the center.
 
 ## Route and airport enrichment
 
 adsb.lol route and airport enrichment is enabled by default in the example
-profile (`SKYFEED_ADSBLOL_ENABLED=true`). `/route` and `/airport` resolve data
-from a bounded in-memory cache. Prefetch batches up to 50 visible aircraft and
+profile (`SKYFEED_ADSBLOL_ENABLED=true`). `/route` uses a bounded in-memory cache.
+`/airport` uses the embedded catalog first and can query adsb.lol for
+other ICAO codes. Prefetch batches up to 50 visible aircraft and
 sends only normalized callsigns plus each aircraft's already-public position to
 `POST /api/0/routeset`; airport lookups use `GET /api/0/airport/{icao}`. No
 receiver or home position is transmitted.
@@ -432,8 +484,8 @@ curl --fail http://127.0.0.1:9090/metrics
 
 `/livez`, `/readyz`, and `/healthz` return JSON snapshots. Each includes the same
 typed `privacy` object as `/privacy`: provider names, public airport code, query
-radius in nautical miles, retention categories, and attribution notices. An empty
-airport code and zero radius mean no external point-query source is configured.
+radius in nautical miles, retention categories, and attribution notices. The `automatic_airport` flag identifies automatic selection. The code stays
+empty while the station waits for a location or a supported airport.
 No coordinate, receiver URL, guild ID, or other deployment-identifier field is
 present.
 
@@ -457,9 +509,12 @@ provider stack:
 Metrics never label ICAO, callsign, guild, channel, user IDs, airport codes, or
 coordinates.
 
-On `dev`, run `skyfeed doctor` in the running service's network namespace for a
+Run `skyfeed doctor` in the running service's network namespace for a
 redacted configuration, receiver and health check. It skips Discord, optional
-providers and the database. See [diagnostic and backup checks](docs/operations.md).
+providers and the database. Add `--json` to `doctor`, `config check` or
+`source check` for automation. The health listener also serves a read-only
+`GET /api/v1/status` with source age, Discord connectivity, queue depth
+and alert outcomes. See [diagnostic and backup checks](docs/operations.md).
 
 Create a consistent SQLite backup inside the persistent volume:
 
@@ -468,7 +523,7 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.ya
   /skyfeed backup /var/lib/skyfeed/skyfeed-backup.db
 ```
 
-On `dev`, check the backup without stopping SkyFeed. The command restores and
+Check the backup without stopping SkyFeed. The command restores and
 migrates a temporary copy and checks integrity, relationships and sample reads.
 
 ```sh
@@ -487,14 +542,14 @@ docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.ya
 docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
 ```
 
-For an existing compatible v0.1.3 data volume, use the preview tag or pin
-the [release digest](https://github.com/j4v3l/SkyFeed/releases/tag/v0.1.3).
+After completing the [upgrade rehearsal](docs/release-readiness.md#upgrade-rehearsal),
+use the preview tag or pin the [release digest](https://github.com/j4v3l/SkyFeed/releases/tag/v0.2.0).
 For a fresh volume see [Linux Compose permissions](docs/operations.md#linux-compose-permissions)
 first. Never run an older binary against a newer schema without a tested
 rollback plan.
 
 ```sh
-SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.1.3 docker compose --env-file .env -f deploy/compose.yaml up -d
+SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed:0.2.0 docker compose --env-file .env -f deploy/compose.yaml up -d
 SKYFEED_IMAGE=ghcr.io/j4v3l/skyfeed@sha256:RELEASE_DIGEST docker compose --env-file .env -f deploy/compose.yaml up -d
 ```
 
@@ -509,6 +564,26 @@ Disable all ADSBDB traffic immediately by setting
 
 See [operations.md](docs/operations.md) for failure and recovery procedures and
 [cloud connectivity](deploy/cloud/README.md) for the private-tunnel design.
+
+## Station administration
+
+On a compatible ADSB-NIX station, **Operations → SkyFeed → Manage bot**
+provides private, reviewable settings for a linked Discord member. Both
+modules must opt in. Start read-only, then enable individual write sections
+on a test server. The station never needs the Discord token or database
+for this feature. [Setup, pilot, role migration and recovery](docs/administration.md).
+
+For a hands-on [local preview](docs/administration.md#try-the-editor-in-chromium),
+run `make preview-admin` with a compatible ADSB-NIX checkout beside SkyFeed.
+It opens a temporary test server in a separate Chromium window. Changes
+are discarded when you close the editor. Discord is simulated.
+
+Use `/settings layout` for the shared live message, `/settings channels`
+to select a destination, and `/settings clear-channel` to review removing
+a binding. Only `/settings test` or a separate confirmed **Send test** action
+sends a test message. Optional ADSB-NIX assistant commands are guild-only.
+`/ask` and direct mentions answer public flight questions. `/diagnose`
+uses a private, permission-checked response.
 
 ## Nix / NixOS
 
