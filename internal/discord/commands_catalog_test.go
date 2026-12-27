@@ -42,7 +42,7 @@ func TestAllDesiredCommandsAndSubcommandsRespond(t *testing.T) {
 	router.SetPrivacyDisclosure(privacy.NewDisclosure([]string{"readsb"}, "KPBI", 50, nil, nil))
 	router.SetRoutes(catalogRouteStub{})
 	router.SetModeration(&moderationExecutorStub{result: ModerationResult{DMStatus: "delivered"}})
-	router.SetTestSender(func(context.Context, uint64, string) error { return nil })
+	testControl(t, router, repository)
 	router.SetDashboardReset(func(context.Context) error { return nil })
 
 	staff := CommandRequest{

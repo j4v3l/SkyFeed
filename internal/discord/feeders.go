@@ -90,6 +90,9 @@ func (router *Router) showFeeder(ctx context.Context, request CommandRequest, re
 		return responder.CreateMessage(errorMessage("That feeder is not approved in this server."))
 	}
 	summary := router.feederSummaries()[id]
+	if id == domain.FeederLocal && router.privacy.AutomaticAirport && summary.ID == id {
+		feeder.Descriptor = summary.FeederDescriptor
+	}
 	state := string(summary.Health)
 	if state == "" {
 		state = "offline"
@@ -178,6 +181,9 @@ func (router *Router) mutateFeeder(ctx context.Context, request CommandRequest, 
 	if err != nil || feeder.GuildID != request.GuildID {
 		return responder.CreateMessage(errorMessage("That feeder is not approved in this server."))
 	}
+	if id == domain.FeederLocal && router.privacy.AutomaticAirport && (request.Subcommand == "set-area" || request.Subcommand == "set-weather-station") {
+		return responder.CreateMessage(errorMessage("This receiver selects its airport and weather station automatically. Switch to a fixed airport in the service configuration to override it."))
+	}
 	now := router.now().UTC()
 	switch request.Subcommand {
 	case "test":
@@ -212,15 +218,7 @@ func (router *Router) mutateFeeder(ctx context.Context, request CommandRequest, 
 	case "disable":
 		feeder.Descriptor.Enabled = false
 	case "set-default":
-		settings, settingsErr := router.repository.GuildSettings(ctx, request.GuildID)
-		if settingsErr != nil {
-			return responder.CreateMessage(errorMessage("Server settings could not be loaded."))
-		}
-		settings.DefaultFeederID = id
-		if err := router.repository.UpsertGuildSettings(ctx, settings); err != nil {
-			return responder.CreateMessage(errorMessage("The default feeder could not be saved."))
-		}
-		return responder.CreateMessage(infoMessage("Default feeder updated", feeder.Descriptor.DisplayName+" is now the default view. Use All feeders explicitly for the community view."))
+		return router.saveSetting(request, ControlChange{Kind: "feeder", Value: string(id)}, responder)
 	case "rotate":
 		if feeder.Descriptor.SourceKind != domain.FeederSourceAgent {
 			return responder.CreateMessage(errorMessage("The local feeder does not use an agent key."))

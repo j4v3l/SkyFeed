@@ -31,6 +31,10 @@ type Session struct {
 	Sort                   string
 	Query                  string
 	WatchKind              domain.RuleType
+	Center                 domain.Airport
+	AirportChoices         [6]string
+	TrafficFilter          string
+	FlightChoices          [25]string // Exact ICAO addresses offered on this page.
 	Squawk                 string
 	FeederID               domain.FeederID
 	Units                  domain.UnitSystem
