@@ -100,7 +100,12 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
+          # workflow_run executes on the default branch. Describe the checked-out
+          # promotion commit so OCI labels agree with the released binaries.
+          context: git
           images: ghcr.io/${{ github.repository_owner }}/skyfeed
+          labels: |
+            org.opencontainers.image.revision=${{ needs.verify.outputs.release_sha }}
           tags: |
             type=raw,value=${{ needs.verify.outputs.version }}
             type=raw,value=sha-${{ needs.verify.outputs.short_sha }}
@@ -116,7 +121,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.verify.outputs.tag }}
             COMMIT=${{ needs.verify.outputs.release_sha }}
-            BUILD_DATE=${{ steps.meta.outputs.created }}
+            BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha
@@ -129,6 +134,16 @@ jobs:
           exit-code: "1"
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+      - name: Check the published image against the release commit
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/skyfeed@${{ steps.build.outputs.digest }}
+          RELEASE_SHA: ${{ needs.verify.outputs.release_sha }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          docker pull --platform linux/amd64 "$IMAGE"
+          sh scripts/check-image-version.sh "$IMAGE" "$TAG" "$RELEASE_SHA"
       - name: Sign image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

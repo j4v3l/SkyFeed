@@ -5,7 +5,7 @@ title: Project status
 
 # Project status
 
-[v0.2.0](releases/v0.2.0.md) is a public preview. A stable
+[v0.2.1](releases/v0.2.1.md) is a public preview. A stable
 release still requires validation on the deployment host and in a real guild.
 
 ## New in v0.2.0

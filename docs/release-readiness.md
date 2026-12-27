@@ -5,7 +5,7 @@ title: Release readiness
 
 # Release readiness
 
-The [v0.2.0 preview](releases/v0.2.0.md) includes all [eight roadmap features](roadmap.md).
+The [v0.2.1 preview](releases/v0.2.1.md) includes all [eight roadmap features](roadmap.md).
 The checks below separate repeatable
 lab results from work that requires the operator's hardware and accounts.
 
