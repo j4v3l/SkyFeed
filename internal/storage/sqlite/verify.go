@@ -2,9 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +16,42 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/storage"
 )
 
+// VerifyRoleBackup rehearses the restore on a private copy, including upgrades
+// from the previous release. Only a digest and the selected guild's mappings
+// can leave the verification routine. The backup itself is never opened by SQLite.
+func VerifyRoleBackup(ctx context.Context, source, databasePath string, guild uint64) (roles storage.RoleSet, identity string, err error) {
+	if guild == 0 {
+		return roles, "", errors.New("role backup requires a server")
+	}
+	info, err := os.Lstat(source)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return roles, "", errors.New("role handoff requires a private regular backup file")
+	}
+	live, err := os.Stat(databasePath)
+	if err != nil || os.SameFile(info, live) {
+		return roles, "", errors.New("role handoff requires a separate backup of the active database")
+	}
+	err = verifyBackup(ctx, source, filepath.Dir(databasePath), func(s *Store, hash string) error {
+		if _, e := s.GuildSettings(ctx, guild); e != nil {
+			return errors.New("role backup does not contain the configured server")
+		}
+		rows, e := s.RoleBindings(ctx, guild)
+		if e != nil {
+			return e
+		}
+		roles, identity = storage.Roles(rows), hash
+		return nil
+	})
+	return
+}
+
 // VerifyBackup exercises the real restore and upgrade paths against a private
 // temporary database. Never open the source with SQLite or use a live DB path.
-func VerifyBackup(ctx context.Context, source, workDir string) (err error) {
+func VerifyBackup(ctx context.Context, source, workDir string) error {
+	return verifyBackup(ctx, source, workDir, nil)
+}
+
+func verifyBackup(ctx context.Context, source, workDir string, inspect func(*Store, string) error) (err error) {
 	if workDir == "" {
 		workDir = filepath.Dir(source)
 	}
@@ -47,12 +82,31 @@ func VerifyBackup(ctx context.Context, source, workDir string) (err error) {
 	if _, err := Restore(ctx, source, path); err != nil {
 		return err
 	}
+	var hash string
+	if inspect != nil {
+		f, e := os.Open(path)
+		if e != nil {
+			return e
+		}
+		digest := sha256.New()
+		_, e = io.Copy(digest, f)
+		if closeErr := f.Close(); e != nil || closeErr != nil {
+			return errors.Join(e, closeErr)
+		}
+		hash = fmt.Sprintf("%x", digest.Sum(nil))
+	}
 	store, err := Open(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	return store.verifyRestored(ctx)
+	if err = store.verifyRestored(ctx); err != nil {
+		return err
+	}
+	if inspect != nil {
+		return inspect(store, hash)
+	}
+	return nil
 }
 
 func (store *Store) verifyRestored(ctx context.Context) error {

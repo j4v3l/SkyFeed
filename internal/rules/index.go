@@ -46,6 +46,21 @@ func newScopeIndex() *scopeIndex {
 	}
 }
 
+func conditionFingerprint(rule domain.WatchRule, value string) string {
+	return string(rule.Type) + ":" + value + ":" + strconv.FormatFloat(rule.EnterThreshold, 'f', -1, 64) + ":" + strconv.FormatFloat(rule.ExitThreshold, 'f', -1, 64)
+}
+
+// CurrentWatchAlert drops queued matches when a watch was disabled, moved
+// to another feeder or edited after the aircraft was observed.
+func CurrentWatchAlert(rule domain.WatchRule, alert domain.Alert) bool {
+	scope := normalizedRuleScope(rule)
+	value := strings.ToUpper(strings.TrimSpace(rule.Value))
+	return rule.Enabled && rule.ID == alert.RuleID && rule.GuildID == alert.GuildID &&
+		rule.UserID == alert.UserID && rule.Type == alert.Type &&
+		(scope == domain.FeederAll || scope == alert.FeederID) &&
+		conditionFingerprint(rule, value) == alert.ConditionFingerprint
+}
+
 func BuildIndex(rules []domain.WatchRule) *Index {
 	index := &Index{scopes: make(map[domain.FeederID]*scopeIndex), fingerprints: make(map[int64]string), bestEffort: make(map[int64]bool)}
 	for _, rule := range rules {
@@ -56,7 +71,7 @@ func BuildIndex(rules []domain.WatchRule) *Index {
 		if rule.MinimumObservations < 1 {
 			rule.MinimumObservations = 2
 		}
-		compiled := compiledRule{rule: rule, value: value, fingerprint: string(rule.Type) + ":" + value + ":" + strconv.FormatFloat(rule.EnterThreshold, 'f', -1, 64) + ":" + strconv.FormatFloat(rule.ExitThreshold, 'f', -1, 64)}
+		compiled := compiledRule{rule: rule, value: value, fingerprint: conditionFingerprint(rule, value)}
 		scope := normalizedRuleScope(rule)
 		scoped := index.scopes[scope]
 		if scoped == nil {

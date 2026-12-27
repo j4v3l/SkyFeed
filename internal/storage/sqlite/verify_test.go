@@ -105,3 +105,45 @@ func TestVerifyBackupRejectsLiveDatabaseAndBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleHandoffRequiresPrivateStandaloneBackup(t *testing.T) {
+	dir, ctx := t.TempDir(), t.Context()
+	live, backup := filepath.Join(dir, "server.db"), filepath.Join(dir, "before.db")
+	s, err := Open(ctx, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.EnsureGuild(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Backup(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, guild uint64, ok bool) {
+		t.Helper()
+		_, digest, err := VerifyRoleBackup(ctx, path, live, guild)
+		if (err == nil) != ok || (digest != "") != ok {
+			t.Errorf("verify %s for server %d: %v", filepath.Base(path), guild, err)
+		}
+	}
+	check(backup, 42, true)
+	check(backup, 77, false)
+	alias := filepath.Join(dir, "alias.db")
+	if err := os.Symlink(backup, alias); err != nil {
+		t.Fatal(err)
+	}
+	check(alias, 42, false)
+	if err := os.Chmod(backup, 0644); err != nil {
+		t.Fatal(err)
+	}
+	check(backup, 42, false)
+	hardlink := filepath.Join(dir, "live-copy.db")
+	if err := os.Link(live, hardlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(live, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(hardlink, 42, false)
+}

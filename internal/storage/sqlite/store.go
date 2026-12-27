@@ -28,7 +28,10 @@ type rowScanner interface {
 	Scan(...any) error
 }
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	tx *sql.Tx
+}
 
 func Open(ctx context.Context, databasePath string) (*Store, error) {
 	if !filepath.IsAbs(databasePath) {
@@ -97,9 +100,17 @@ func (store *Store) UpsertGuildSettings(ctx context.Context, settings storage.Gu
 	if feeder == "" {
 		feeder = domain.FeederAll
 	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO guild_settings(guild_id, units, timezone, alerts_paused, muted_squawks, default_feeder_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(guild_id) DO UPDATE SET units=excluded.units, timezone=excluded.timezone, alerts_paused=excluded.alerts_paused, muted_squawks=excluded.muted_squawks, default_feeder_id=excluded.default_feeder_id, updated_at=excluded.updated_at`,
-		settings.GuildID, valueOr(settings.Units, string(domain.DefaultUnitSystem)), valueOr(settings.Timezone, "UTC"), boolToInt(settings.AlertsPaused), settings.MutedSquawks, feeder, formatTime(created), formatTime(now))
+	result, err := store.q().ExecContext(ctx, `INSERT INTO guild_settings(guild_id, units, timezone, alerts_paused, muted_squawks, default_feeder_id, live_layout, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(guild_id) DO UPDATE SET units=excluded.units, timezone=excluded.timezone, alerts_paused=excluded.alerts_paused, muted_squawks=excluded.muted_squawks, default_feeder_id=excluded.default_feeder_id, live_layout=excluded.live_layout, updated_at=excluded.updated_at
+WHERE ?=0 OR guild_settings.config_revision=?`,
+		settings.GuildID, valueOr(settings.Units, string(domain.DefaultUnitSystem)), valueOr(settings.Timezone, "UTC"), boolToInt(settings.AlertsPaused), settings.MutedSquawks, feeder, valueOr(settings.LiveLayout, "standard"), formatTime(created), formatTime(now), settings.Revision, settings.Revision)
+	if err == nil {
+		if n, rowsErr := result.RowsAffected(); rowsErr != nil {
+			return rowsErr
+		} else if n == 0 {
+			return storage.ErrRevision
+		}
+	}
 	return wrap("upsert guild settings", err)
 }
 
@@ -107,8 +118,8 @@ func (store *Store) GuildSettings(ctx context.Context, guildID uint64) (storage.
 	var settings storage.GuildSettings
 	var created, updated string
 	var paused int
-	err := store.db.QueryRowContext(ctx, `SELECT guild_id, units, timezone, alerts_paused, muted_squawks, default_feeder_id, created_at, updated_at FROM guild_settings WHERE guild_id=?`, guildID).
-		Scan(&settings.GuildID, &settings.Units, &settings.Timezone, &paused, &settings.MutedSquawks, &settings.DefaultFeederID, &created, &updated)
+	err := store.q().QueryRowContext(ctx, `SELECT guild_id, units, timezone, alerts_paused, muted_squawks, default_feeder_id, live_layout, config_revision, created_at, updated_at FROM guild_settings WHERE guild_id=?`, guildID).
+		Scan(&settings.GuildID, &settings.Units, &settings.Timezone, &paused, &settings.MutedSquawks, &settings.DefaultFeederID, &settings.LiveLayout, &settings.Revision, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.GuildSettings{}, ErrNotFound
 	}
@@ -157,13 +168,13 @@ func (store *Store) UpsertChannelBinding(ctx context.Context, binding storage.Ch
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO channel_bindings(guild_id, purpose, channel_id, updated_at) VALUES (?, ?, ?, ?)
+	_, err := store.q().ExecContext(ctx, `INSERT INTO channel_bindings(guild_id, purpose, channel_id, updated_at) VALUES (?, ?, ?, ?)
 ON CONFLICT(guild_id, purpose) DO UPDATE SET channel_id=excluded.channel_id, updated_at=excluded.updated_at`, binding.GuildID, binding.Purpose, binding.ChannelID, formatTime(now))
 	return wrap("upsert channel binding", err)
 }
 
 func (store *Store) ChannelBindings(ctx context.Context, guildID uint64) ([]storage.ChannelBinding, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT guild_id, purpose, channel_id, updated_at FROM channel_bindings WHERE guild_id=? ORDER BY purpose LIMIT 20`, guildID)
+	rows, err := store.q().QueryContext(ctx, `SELECT guild_id, purpose, channel_id, updated_at FROM channel_bindings WHERE guild_id=? ORDER BY purpose LIMIT 20`, guildID)
 	if err != nil {
 		return nil, fmt.Errorf("list channel bindings: %w", err)
 	}
@@ -189,13 +200,13 @@ func (store *Store) UpsertRoleBinding(ctx context.Context, binding storage.RoleB
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO role_bindings(guild_id, purpose, role_id, updated_at) VALUES (?, ?, ?, ?)
+	_, err := store.q().ExecContext(ctx, `INSERT INTO role_bindings(guild_id, purpose, role_id, updated_at) VALUES (?, ?, ?, ?)
 ON CONFLICT(guild_id, purpose) DO UPDATE SET role_id=excluded.role_id, updated_at=excluded.updated_at`, binding.GuildID, binding.Tier, binding.RoleID, formatTime(now))
 	return wrap("upsert role binding", err)
 }
 
 func (store *Store) DeleteRoleBinding(ctx context.Context, guildID uint64, tier string) error {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM role_bindings WHERE guild_id=? AND purpose=?`, guildID, tier)
+	result, err := store.q().ExecContext(ctx, `DELETE FROM role_bindings WHERE guild_id=? AND purpose=?`, guildID, tier)
 	if err != nil {
 		return fmt.Errorf("delete role binding: %w", err)
 	}
@@ -203,7 +214,7 @@ func (store *Store) DeleteRoleBinding(ctx context.Context, guildID uint64, tier 
 }
 
 func (store *Store) RoleBindings(ctx context.Context, guildID uint64) ([]storage.RoleBinding, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT guild_id, purpose, role_id, updated_at FROM role_bindings WHERE guild_id=? ORDER BY purpose LIMIT 10`, guildID)
+	rows, err := store.q().QueryContext(ctx, `SELECT guild_id, purpose, role_id, updated_at FROM role_bindings WHERE guild_id=? ORDER BY purpose LIMIT 10`, guildID)
 	if err != nil {
 		return nil, fmt.Errorf("list role bindings: %w", err)
 	}
@@ -238,10 +249,16 @@ func (store *Store) CreateWatchRule(ctx context.Context, rule domain.WatchRule) 
 	if rule.FeederScope == "" {
 		rule.FeederScope = domain.FeederLocal
 	}
-	result, err := store.db.ExecContext(ctx, `INSERT INTO watch_rules(guild_id, feeder_scope, user_id, server_scope, rule_type, rule_value, enabled, cooldown_seconds, minimum_observations, enter_threshold, exit_threshold, best_effort_enrichment, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, rule.GuildID, rule.FeederScope, rule.UserID, rule.ServerScope, rule.Type, strings.ToUpper(strings.TrimSpace(rule.Value)), rule.Enabled, int64(rule.Cooldown/time.Second), rule.MinimumObservations, rule.EnterThreshold, rule.ExitThreshold, rule.BestEffortEnrichment, formatTime(now), formatTime(now))
+	result, err := store.q().ExecContext(ctx, `INSERT INTO watch_rules(guild_id, feeder_scope, user_id, server_scope, rule_type, rule_value, enabled, cooldown_seconds, minimum_observations, enter_threshold, exit_threshold, best_effort_enrichment, created_at, updated_at)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+WHERE ?=0 OR (SELECT count(*) FROM watch_rules WHERE guild_id=? AND enabled=1) < ?`, rule.GuildID, rule.FeederScope, rule.UserID, rule.ServerScope, rule.Type, strings.ToUpper(strings.TrimSpace(rule.Value)), rule.Enabled, int64(rule.Cooldown/time.Second), rule.MinimumObservations, rule.EnterThreshold, rule.ExitThreshold, rule.BestEffortEnrichment, formatTime(now), formatTime(now), rule.Enabled, rule.GuildID, storage.MaxEnabledWatches)
 	if err != nil {
 		return domain.WatchRule{}, fmt.Errorf("create watch rule: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return domain.WatchRule{}, err
+	} else if n == 0 {
+		return domain.WatchRule{}, storage.ErrWatchLimit
 	}
 	rule.ID, err = result.LastInsertId()
 	if err != nil {
@@ -257,15 +274,25 @@ func (store *Store) UpdateWatchRule(ctx context.Context, rule domain.WatchRule) 
 	if rule.FeederScope == "" {
 		rule.FeederScope = domain.FeederLocal
 	}
-	result, err := store.db.ExecContext(ctx, `UPDATE watch_rules SET feeder_scope=?, rule_value=?, enabled=?, cooldown_seconds=?, minimum_observations=?, enter_threshold=?, exit_threshold=?, updated_at=? WHERE id=? AND guild_id=?`, rule.FeederScope, strings.ToUpper(strings.TrimSpace(rule.Value)), rule.Enabled, int64(rule.Cooldown/time.Second), rule.MinimumObservations, rule.EnterThreshold, rule.ExitThreshold, formatTime(now), rule.ID, rule.GuildID)
+	result, err := store.q().ExecContext(ctx, `UPDATE watch_rules SET feeder_scope=?, rule_type=?, rule_value=?, enabled=?, cooldown_seconds=?, minimum_observations=?, enter_threshold=?, exit_threshold=?, best_effort_enrichment=?, updated_at=? WHERE id=? AND guild_id=? AND server_scope=?
+ AND (enabled=1 OR ?=0 OR (SELECT count(*) FROM watch_rules WHERE guild_id=? AND enabled=1) < ?)`, rule.FeederScope, rule.Type, strings.ToUpper(strings.TrimSpace(rule.Value)), rule.Enabled, int64(rule.Cooldown/time.Second), rule.MinimumObservations, rule.EnterThreshold, rule.ExitThreshold, rule.BestEffortEnrichment, formatTime(now), rule.ID, rule.GuildID, rule.ServerScope, rule.Enabled, rule.GuildID, storage.MaxEnabledWatches)
 	if err != nil {
 		return fmt.Errorf("update watch rule: %w", err)
 	}
-	return requireChanged(result)
+	if err = requireChanged(result); errors.Is(err, ErrNotFound) && rule.Enabled {
+		var exists bool
+		if queryErr := store.q().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watch_rules WHERE guild_id=? AND id=? AND server_scope=?)`, rule.GuildID, rule.ID, rule.ServerScope).Scan(&exists); queryErr != nil {
+			return queryErr
+		}
+		if exists {
+			return storage.ErrWatchLimit
+		}
+	}
+	return err
 }
 
 func (store *Store) DeleteWatchRule(ctx context.Context, id int64, guildID uint64) error {
-	result, err := store.db.ExecContext(ctx, `DELETE FROM watch_rules WHERE id=? AND guild_id=?`, id, guildID)
+	result, err := store.q().ExecContext(ctx, `DELETE FROM watch_rules WHERE id=? AND guild_id=?`, id, guildID)
 	if err != nil {
 		return fmt.Errorf("delete watch rule: %w", err)
 	}
@@ -273,22 +300,65 @@ func (store *Store) DeleteWatchRule(ctx context.Context, id int64, guildID uint6
 }
 
 func (store *Store) WatchRules(ctx context.Context, guildID, userID uint64, limit int) ([]domain.WatchRule, error) {
-	return store.watchRules(ctx, `w.guild_id=? AND (w.server_scope=1 OR w.user_id=?)`, []any{guildID, userID}, limit)
+	return store.watchRules(ctx, visibleWatch, []any{guildID, userID}, limit, 0)
+}
+
+const visibleWatch = `w.guild_id=? AND (w.server_scope=1 OR w.user_id=?)`
+
+// Apply visibility, feeder and search filters before limiting the page.
+// Disabled rows remain manageable even when the enabled index is full.
+func (store *Store) VisibleWatchPage(ctx context.Context, guildID, userID uint64, filter storage.WatchFilter) ([]domain.WatchRule, int, error) {
+	predicate := visibleWatch
+	args := []any{guildID, userID}
+	if filter.Feeder != "" && filter.Feeder != domain.FeederAll {
+		predicate += ` AND w.feeder_scope=?`
+		args = append(args, filter.Feeder)
+	}
+	if q := strings.ToUpper(strings.TrimSpace(filter.Search)); q != "" {
+		predicate += ` AND instr(upper('#' || w.id || ' • ' || w.rule_type || ' • ' || w.rule_value),?)>0`
+		args = append(args, q)
+	}
+	var total int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM watch_rules w WHERE `+predicate, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	size := min(max(filter.Size, 1), 25)
+	page := min(max(filter.Page, 0), max(0, total-1)/size)
+	rules, err := store.watchRules(ctx, predicate, args, size, page*size)
+	return rules, total, err
+}
+
+func (store *Store) VisibleWatchRule(ctx context.Context, guildID, userID uint64, id int64) (domain.WatchRule, bool, error) {
+	rules, err := store.watchRules(ctx, visibleWatch+` AND w.id=?`, []any{guildID, userID, id}, 1, 0)
+	if err != nil || len(rules) == 0 {
+		return domain.WatchRule{}, false, err
+	}
+	return rules[0], true, nil
+}
+
+func (store *Store) WatchCounts(ctx context.Context, guildID uint64) (total, enabled int, err error) {
+	err = store.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE enabled=1) FROM watch_rules WHERE guild_id=?`, guildID).Scan(&total, &enabled)
+	return
+}
+
+// Load in ID order so legacy excess rules remain stored and can be disabled.
+func (store *Store) EnabledWatchRules(ctx context.Context, guildID uint64) ([]domain.WatchRule, error) {
+	return store.watchRules(ctx, `w.guild_id=? AND w.enabled=1`, []any{guildID}, storage.MaxEnabledWatches, 0)
 }
 
 func (store *Store) AllWatchRules(ctx context.Context, guildID uint64, limit int) ([]domain.WatchRule, error) {
-	return store.watchRules(ctx, `w.guild_id=?`, []any{guildID}, limit)
+	return store.watchRules(ctx, `w.guild_id=?`, []any{guildID}, limit, 0)
 }
 
-func (store *Store) watchRules(ctx context.Context, predicate string, arguments []any, limit int) ([]domain.WatchRule, error) {
-	limit = min(max(limit, 1), 500)
-	arguments = append(arguments, limit)
+func (store *Store) watchRules(ctx context.Context, predicate string, arguments []any, limit, offset int) ([]domain.WatchRule, error) {
+	limit = min(max(limit, 1), storage.MaxEnabledWatches)
+	arguments = append(arguments, limit, offset)
 	// Load schedules with the rule index. The live evaluation path never queries SQLite.
 	query := `SELECT w.id, w.guild_id, w.feeder_scope, w.user_id, w.server_scope, w.rule_type, w.rule_value, w.enabled, w.cooldown_seconds, w.minimum_observations, w.enter_threshold, w.exit_threshold, w.best_effort_enrichment, w.created_at, w.updated_at,
  COALESCE(q.start_minute,0), COALESCE(q.end_minute,0), COALESCE(q.timezone,'')
  FROM watch_rules w LEFT JOIN quiet_hours q ON w.server_scope=0 AND w.guild_id=q.guild_id AND w.user_id=q.user_id
- WHERE ` + predicate + ` ORDER BY w.id LIMIT ?`
-	rows, err := store.db.QueryContext(ctx, query, arguments...)
+ WHERE ` + predicate + ` ORDER BY w.id LIMIT ? OFFSET ?`
+	rows, err := store.q().QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("list watch rules: %w", err)
 	}
@@ -435,13 +505,13 @@ func (store *Store) UpsertAlertConfig(ctx context.Context, value storage.AlertCo
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, err := store.db.ExecContext(ctx, `INSERT INTO alert_configs(guild_id, category, enabled, cooldown_seconds, destination_channel_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+	_, err := store.q().ExecContext(ctx, `INSERT INTO alert_configs(guild_id, category, enabled, cooldown_seconds, destination_channel_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(guild_id, category) DO UPDATE SET enabled=excluded.enabled, cooldown_seconds=excluded.cooldown_seconds, destination_channel_id=excluded.destination_channel_id, updated_at=excluded.updated_at`, value.GuildID, value.Category, value.Enabled, int64(value.Cooldown/time.Second), value.Destination, formatTime(now))
 	return wrap("upsert alert config", err)
 }
 
 func (store *Store) AlertConfigs(ctx context.Context, guildID uint64) ([]storage.AlertConfig, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT guild_id, category, enabled, cooldown_seconds, destination_channel_id, updated_at FROM alert_configs WHERE guild_id=? ORDER BY category LIMIT 10`, guildID)
+	rows, err := store.q().QueryContext(ctx, `SELECT guild_id, category, enabled, cooldown_seconds, destination_channel_id, updated_at FROM alert_configs WHERE guild_id=? ORDER BY category LIMIT 10`, guildID)
 	if err != nil {
 		return nil, fmt.Errorf("list alert configs: %w", err)
 	}
@@ -473,20 +543,32 @@ func (store *Store) UpsertReportSchedule(ctx context.Context, value storage.Repo
 	if lastRun.IsZero() {
 		lastRun = now
 	}
-	result, err := store.db.ExecContext(ctx, `INSERT INTO report_schedules(guild_id, cadence, destination_channel_id, enabled, updated_at, last_run_at) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT(guild_id, cadence, destination_channel_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`, value.GuildID, value.Cadence, value.Destination, value.Enabled, formatTime(now), formatTime(lastRun))
+	var savedRun sql.NullString
+	err := store.q().QueryRowContext(ctx, `INSERT INTO report_schedules(guild_id, cadence, destination_channel_id, enabled, updated_at, last_run_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(guild_id, cadence, destination_channel_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at RETURNING id,last_run_at`, value.GuildID, value.Cadence, value.Destination, value.Enabled, formatTime(now), formatTime(lastRun)).Scan(&value.ID, &savedRun)
 	if err != nil {
 		return storage.ReportSchedule{}, fmt.Errorf("upsert report schedule: %w", err)
 	}
-	if value.ID == 0 {
-		value.ID, _ = result.LastInsertId()
+	value.UpdatedAt = now
+	if savedRun.Valid {
+		value.LastRun, err = parseTime(savedRun.String)
+		if err != nil {
+			return storage.ReportSchedule{}, err
+		}
 	}
-	value.UpdatedAt, value.LastRun = now, lastRun
 	return value, nil
 }
 
 func (store *Store) ReportSchedules(ctx context.Context, guildID uint64) ([]storage.ReportSchedule, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT id, guild_id, cadence, destination_channel_id, enabled, updated_at, last_run_at FROM report_schedules WHERE guild_id=? ORDER BY id LIMIT 100`, guildID)
+	return store.ReportPage(ctx, guildID, 100, 0)
+}
+
+func (store *Store) ReportPage(ctx context.Context, guildID uint64, limit, offset int) ([]storage.ReportSchedule, error) {
+	return store.reports(ctx, guildID, 0, limit, offset)
+}
+
+func (store *Store) reports(ctx context.Context, guildID uint64, id int64, limit, offset int) ([]storage.ReportSchedule, error) {
+	rows, err := store.q().QueryContext(ctx, `SELECT id, guild_id, cadence, destination_channel_id, enabled, updated_at, last_run_at FROM report_schedules WHERE guild_id=? AND (?=0 OR id=?) ORDER BY id LIMIT ? OFFSET ?`, guildID, id, id, min(max(limit, 1), 100), max(offset, 0))
 	if err != nil {
 		return nil, fmt.Errorf("list report schedules: %w", err)
 	}
@@ -512,7 +594,7 @@ func (store *Store) ReportSchedules(ctx context.Context, guildID uint64) ([]stor
 }
 
 func (store *Store) MarkReportScheduleRun(ctx context.Context, id int64, guildID uint64, ranAt time.Time) error {
-	result, err := store.db.ExecContext(ctx, `UPDATE report_schedules SET last_run_at=? WHERE id=? AND guild_id=?`, formatTime(ranAt.UTC()), id, guildID)
+	result, err := store.q().ExecContext(ctx, `UPDATE report_schedules SET last_run_at=? WHERE id=? AND guild_id=?`, formatTime(ranAt.UTC()), id, guildID)
 	if err != nil {
 		return fmt.Errorf("mark report schedule run: %w", err)
 	}

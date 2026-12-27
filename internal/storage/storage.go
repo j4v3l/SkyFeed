@@ -8,11 +8,20 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/domain"
 )
 
+const MaxEnabledWatches = 500
+
 var (
+	ErrWatchLimit        = errors.New("enabled watch limit reached")
 	ErrFeederLimit       = errors.New("community feeder limit reached")
 	ErrEnrollmentInvalid = errors.New("feeder enrollment is invalid, expired, consumed, or revoked")
 	ErrSequenceRejected  = errors.New("feeder sequence was rejected")
 )
+
+type WatchFilter struct {
+	Feeder     domain.FeederID
+	Search     string
+	Page, Size int
+}
 
 type Feeder struct {
 	Descriptor      domain.FeederDescriptor
@@ -42,6 +51,8 @@ const (
 )
 
 type GuildSettings struct {
+	Revision        int64
+	LiveLayout      string
 	GuildID         uint64
 	Units           string
 	Timezone        string
@@ -200,6 +211,7 @@ type MessageBinding struct {
 }
 
 type Repository interface {
+	ViewSettings(context.Context, func(SettingsReader) error) error
 	Close() error
 	EnsureGuild(context.Context, uint64) error
 	UpsertGuildSettings(context.Context, GuildSettings) error
@@ -227,6 +239,9 @@ type Repository interface {
 	UpdateWatchRule(context.Context, domain.WatchRule) error
 	DeleteWatchRule(context.Context, int64, uint64) error
 	WatchRules(context.Context, uint64, uint64, int) ([]domain.WatchRule, error)
+	VisibleWatchPage(context.Context, uint64, uint64, WatchFilter) ([]domain.WatchRule, int, error)
+	VisibleWatchRule(context.Context, uint64, uint64, int64) (domain.WatchRule, bool, error)
+	WatchCounts(context.Context, uint64) (total, enabled int, err error)
 	AllWatchRules(context.Context, uint64, int) ([]domain.WatchRule, error)
 	UpsertAlertState(context.Context, domain.AlertState) error
 	AlertStates(context.Context, int) ([]domain.AlertState, error)
@@ -237,6 +252,7 @@ type Repository interface {
 	UpsertAlertConfig(context.Context, AlertConfig) error
 	AlertConfigs(context.Context, uint64) ([]AlertConfig, error)
 	UpsertReportSchedule(context.Context, ReportSchedule) (ReportSchedule, error)
+	ReportByID(context.Context, uint64, int64) (ReportSchedule, bool, error)
 	ReportSchedules(context.Context, uint64) ([]ReportSchedule, error)
 	MarkReportScheduleRun(context.Context, int64, uint64, time.Time) error
 	ReportSummary(context.Context, uint64, time.Time, time.Time) (ReportSummary, error)
