@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SkyFeed • Discord card preview</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#11151d;--panel:#1a1f2a;--ink:#f4f6fa;--soft:#a3adbd;--border:#303744;--accent:#60e3ca;--selected:#153a3d;--selector:#242c39;--channel:#25262b;--card:#2e3036;--text:#e3e4e8;--subtle:#b3b6bf;--secondary:#41444c;--over:#51545d;--code:#202125;--shadow:0 12px 45px #060c1460}
+:root.light{color-scheme:light;--bg:#edf1f5;--panel:#fff;--ink:#18202c;--soft:#566576;--border:#d7dee8;--accent:#057a71;--selected:#dff7f4;--selector:#f0f4f8;--channel:white;--card:#f4f5f8;--text:#303443;--subtle:#515a69;--secondary:#e6e8ee;--over:#dadee6;--code:#e6e9ef;--shadow:0 10px 32px #45546c12}
+body{margin:0;background:var(--bg);font:15px/1.44 Inter,system-ui,sans-serif;color:var(--ink)}
+button,select,input{font:inherit;color:inherit}
+button,select,summary{cursor:pointer} button{border:0;background:none}button:disabled{opacity:.45;cursor:default}
+button:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid #6dafff;outline-offset:3px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75;flex:none}
+header{border-bottom:1px solid var(--border)}.wrap{width:min(1060px,calc(100% - 56px));margin:auto}
+.bar,.brand,.tools,.seg,.tag,.line,.by,.navlink,.channel,.hint,.row,.btn,summary,.opt{display:flex;align-items:center}
+.bar{min-height:80px;justify-content:space-between;gap:18px}.brand{gap:12px;font-size:21px;letter-spacing:-.7px;font-weight:750}
+.logo{display:grid;width:37px;height:37px;place-items:center;border-radius:11px;background:linear-gradient(150deg,#6bf6d1,#58afff);color:#0d2c41}
+.logo svg{width:27px;height:27px;fill:currentColor;stroke:none}
+.bar small{color:var(--soft);font-size:14px;letter-spacing:0;font-weight:500;padding-left:15px;border-left:1px solid var(--border);margin-left:3px}
+.tools{gap:12px}.seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:4px;gap:3px}
+.seg button,.icon{display:flex;align-items:center;justify-content:center;gap:7px;font-size:13px;font-weight:600;height:31px;color:var(--soft);border-radius:7px;padding:0 12px}
+.seg button[aria-pressed=true]{background:var(--selector);color:var(--ink);box-shadow:0 1px 4px #0001}
+.icon{height:37px;width:37px;border:1px solid var(--border);background:var(--panel);padding:0}
+.icon:hover,.navlink:hover,.back:hover{background:var(--selector);color:var(--ink)}
+main{display:grid;grid-template-columns:220px minmax(0,1fr);gap:38px;padding:38px 0}
+aside{padding-top:3px}.group{margin:0 0 24px}.kicker{font-size:11px;font-weight:700;letter-spacing:1.45px;color:var(--soft);margin:0 0 10px 12px;text-transform:uppercase}
+.navlink{text-align:left;gap:13px;width:100%;height:40px;border-radius:8px;padding:0 12px;color:var(--soft);font-size:14px;font-weight:550;margin-bottom:3px}
+.navlink[aria-current=true]{color:var(--accent);background:var(--selected)}.navlink[aria-current=true]::after{content:"";width:6px;height:6px;background:var(--accent);border-radius:50%;margin-left:auto}
+.preview{min-width:0}.line{justify-content:space-between;margin-bottom:16px;gap:12px}.line h1{font-size:24px;line-height:1.25;font-weight:680;letter-spacing:-.65px;margin:0}
+.tag{font-size:12px;white-space:nowrap;font-weight:580;color:var(--soft);gap:7px}.tag::before{content:"";height:7px;width:7px;border-radius:50%;background:#f0b655}
+.shell{background:var(--channel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);margin:0 auto;min-width:0;max-width:100%}
+.channel{gap:10px;border-bottom:1px solid var(--border);padding:13px 19px;font-weight:630;font-size:15px}
+.channel svg{color:var(--subtle)}#scope{font-size:12px;font-weight:500;color:var(--subtle);margin-left:auto;white-space:nowrap}
+.back{display:flex;align-items:center;justify-content:center;color:var(--subtle);border-radius:5px;min-width:28px;height:28px;margin-left:-6px;padding:0}
+.message{display:flex;gap:15px;padding:30px 30px 33px}
+.avatar{flex:none;width:41px;height:41px;border-radius:50%;color:#0d2c41}
+.content{min-width:0;flex:auto}.by{gap:7px;line-height:20px;margin-bottom:10px;font-size:16px}
+.by b{font-weight:660;letter-spacing:-.25px}.app{background:#5865f2;color:#fff;border-radius:4px;font-size:10px;line-height:15px;padding:0 4px;font-weight:700}
+.by time,.foot,.private{font-size:12px;color:var(--subtle)}
+.embed{background:var(--card);border-left:4px solid var(--stripe);border-radius:5px;padding:14px 16px 15px 14px;max-width:520px}
+.embed h2{font-size:16px;font-weight:675;margin:0;line-height:1.34;letter-spacing:-.23px}
+.desc,.value{white-space:pre-wrap;color:var(--text);font-size:14px;overflow-wrap:anywhere;line-height:1.4}
+.desc{margin-top:7px}.field{margin-top:13px}.field h3{margin:0 0 2px;font-size:14px;font-weight:660;line-height:1.36;overflow-wrap:anywhere}
+code{background:var(--code);border-radius:4px;padding:1px 4px;color:var(--text);font:13px/1.4 ui-monospace,monospace}
+.stamp{padding:0 3px;background:#80869031;border-radius:3px;white-space:nowrap}
+.foot{line-height:1.35;margin-top:12px;overflow-wrap:anywhere}.map{width:100%;display:block;cursor:zoom-in;margin-top:14px;border-radius:5px}
+.row{gap:8px;margin-top:8px;flex-wrap:wrap}
+.btn{border-radius:7px;min-height:33px;padding:6px 14px;background:var(--secondary);color:var(--ink);gap:6px;font-size:14px;font-weight:590;line-height:1.35}
+.btn:not(:disabled):hover{background:var(--over)}
+.btn.style1{background:#5865f2;color:white}.btn.style1:not(:disabled):hover{background:#4752c4}
+.btn.style3{background:#168248;color:white}.btn.style4{background:#da373c;color:white}.btn svg{width:14px;height:14px}
+details{position:relative;width:min(100%,430px);min-width:0}summary{list-style:none;gap:8px;color:var(--subtle);font-size:14px;background:var(--code);padding:9px 12px;border-radius:7px;border:1px solid #7f89922b;min-height:40px}
+summary::-webkit-details-marker{display:none}summary svg{margin-left:auto}details[open] summary svg{transform:rotate(180deg)}
+.menu{box-shadow:var(--shadow);background:var(--card);position:absolute;z-index:4;top:calc(100% + 4px);left:0;width:100%;border-radius:8px;border:1px solid #8791a326;padding:5px;overflow:auto;max-height:295px}
+.up .menu{top:auto;bottom:calc(100% + 4px)}
+.opt{width:100%;padding:8px 10px;border-radius:5px;gap:10px;text-align:left;font-weight:600;font-size:14px;line-height:1.28;overflow-wrap:anywhere}
+.opt:hover,.opt.active{background:var(--secondary)}.opt small{font-size:12px;display:block;color:var(--subtle);font-weight:450;margin-top:3px}
+.private{margin-top:14px;display:flex;gap:5px;align-items:center}.private svg{width:15px;height:15px}
+.hint{gap:8px;align-items:flex-start;margin:18px 4px 0;font-size:13px;color:var(--soft)}.hint svg{color:var(--accent);margin-top:1px}
+.note{color:var(--soft);font-size:12px;border-top:1px solid var(--border);padding:18px 10px 0;line-height:1.65}
+#mobileNav{display:none}.compact .shell{max-width:390px}.compact .message{padding:17px 12px 21px;gap:8px}.compact .avatar{width:30px;height:30px}.compact .embed{padding:12px}
+.compact .btn{font-size:13px;padding:6px 9px}.compact .row{gap:6px}.compact .hint{max-width:390px;margin:16px auto}
+#notice{position:fixed;z-index:8;bottom:20px;left:50%;transform:translateX(-50%);font-size:14px;background:var(--ink);color:var(--bg);box-shadow:var(--shadow);border-radius:10px;padding:10px 16px;max-width:min(92vw,480px)}
+dialog{border:1px solid var(--border);padding:12px;max-width:min(95vw,964px);border-radius:14px;background:var(--panel);color:var(--ink)}
+dialog img{display:block;width:100%;max-height:80vh;object-fit:contain}dialog::backdrop{background:#060913cd}
+dialog .line{margin:0 0 8px 6px}
+#finder{width:min(450px,94vw);max-height:90dvh;padding:20px;color:var(--ink);background:var(--panel)}
+#finder .line{margin:0 0 16px;font-size:18px}
+#finder label{display:block;font-weight:600;margin:0 0 6px;font-size:14px}
+#finder input{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:100%;outline-color:var(--accent)}
+#finder p{font-size:13px;margin:10px 0;color:var(--soft)}
+#matches{max-height:42dvh;overflow-y:auto}
+#matches .opt{color:var(--ink);display:block;padding:10px 8px;overflow-wrap:anywhere}
+#matches small{color:var(--soft);line-height:1.5}
+@media(max-width:920px){.wrap{width:calc(100% - 36px)} main{grid-template-columns:174px minmax(0,1fr);gap:20px}.navlink{gap:8px}.message{padding:18px;gap:12px}}
+@media(max-width:710px){.wrap{width:calc(100% - 28px)}.bar{min-height:64px}.brand{font-size:18px;gap:9px}.brand small{font-size:12px;margin:0;padding-left:10px}.logo{width:31px;height:31px}.logo svg{width:21px;height:21px}.seg,aside{display:none}main{display:block;padding:18px 0}.line h1{display:none}#mobileNav{display:block;max-width:65%;color:var(--ink);background:var(--panel);border:1px solid var(--border);font-size:15px;font-weight:620;border-radius:9px;padding:9px}.line{margin-bottom:13px}.message{padding:16px 10px 20px;gap:8px}.avatar{width:30px;height:30px}.embed{padding:12px 10px}.btn{padding:6px 9px;font-size:13px}.row{gap:6px}.channel{padding:12px}.by time{font-size:11px}.by{font-size:15px}.hint{font-size:12px}}
+@media(max-width:410px){.avatar{display:none}.tag{font-size:11px}.brand small{font-size:11px}.channel{font-size:14px}.wrap{width:calc(100% - 20px)}}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+ <div class="brand"><span class="logo"></span>SkyFeed<small>Discord preview</small></div>
+ <div class="tools">
+  <div class="seg" role="group" aria-label="Preview width">
+   <button id="desktop" aria-pressed="true"><span data-icon="desktop"></span>Desktop</button>
+   <button id="phone" aria-pressed="false"><span data-icon="phone"></span>Mobile</button>
+  </div>
+  <button id="theme" class="icon" aria-label="Toggle light and dark theme" title="Switch theme"></button>
+ </div>
+</div></header>
+<main class="wrap">
+ <aside><nav id="nav" aria-label="Sample cards"></nav>
+ <div class="note">This local preview uses fictional traffic and weather. No changes are sent to Discord.</div></aside>
+ <section class="preview" aria-label="Discord card">
+  <div class="line"><h1 id="title"></h1><select id="mobileNav" aria-label="Choose a sample card"></select><div class="tag">Sample data</div></div>
+  <div class="shell">
+   <div class="channel"><button class="back" title="Previous card" aria-label="Previous card" id="back"></button><span data-icon="hash"></span><span id="channel"></span><span id="scope"></span></div>
+   <div class="message">
+    <div class="avatar logo"></div>
+    <div class="content">
+     <div class="by"><b>SkyFeed</b><span class="app">APP</span><time>Today at 2:00 PM</time></div>
+     <article id="card" class="embed" aria-live="polite"></article>
+     <div id="actions"></div>
+     <div id="private"></div>
+    </div>
+   </div>
+  </div>
+  <p class="hint"><span data-icon="info"></span><span id="hint"></span></p>
+ </section>
+</main>
+<div id="notice" role="status" hidden></div>
+<dialog id="finder" aria-labelledby="findTitle">
+ <div class="line"><b id="findTitle">Find an airport</b><button id="dismissFinder" aria-label="Close search" class="icon">✕</button></div>
+ <label for="lookup">City, airport name or code</label>
+ <input id="lookup" type="search" placeholder="Oklahoma City, Heathrow, OKC or EGLL" maxlength="64" autocomplete="off">
+ <p>Try a sample airport. The bot searches 3,258 airports in Discord.</p>
+ <div id="matches" aria-live="polite"></div>
+</dialog>
+<dialog id="imageDialog"><div class="line"><b id="imageTitle"></b><button id="dismiss" aria-label="Close image" class="icon">✕</button></div><img id="fullImage" alt=""></dialog>
+<script>
+"use strict";
+const cards=__SKYFEED_CARDS__, now=__SKYFEED_TIME__;
+const paths={
+ logo:"M2 12 22 2l-6 20-4-7-6 4 3-6 9-8-11 8Z",
+ live:"M2 12h5l4-9 3 18 3-9h5",
+ radar:"M12 12 20 4 M12 2a10 10 0 1 0 10 10M12 6a6 6 0 1 0 6 6M11 12a1 1 0 1 1 2 0 1 1 0 1 1-2 0",
+ airport:"M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 0 1 14 0M9.5 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
+ flight:"m3 16 4 1 4-5-8-5 2-1 10 2 4-5c2-2 4 0 2 2l-5 5 2 10-2 2-5-8-4 5 1 3-2-1-4-4Z",
+ nearby:"M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1",
+ dashboard:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+ leaders:"M8 20H3v-7h5M8 20V4h8v16h-8M16 9h5v11h-5",
+ movement:"M5 17V10a7 7 0 0 1 14 0v5l2 3H3l2-3M10 21h4M12 2V1",
+ status:"M3 11h3l3-7 5 15 3-8h4M3 20h3",
+ route:"M3 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M9 18h9a3 3 0 0 0 0-6H6a3 3 0 0 1 0-6h9",
+ help:"M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20M9 9a3 3 0 1 1 4 3l-1 2M12 17h.1",
+ info:"M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20M12 11v5M12 7h.1",
+ hash:"M10 3 6 21M18 3l-4 18M4 8h17M3 16h17",
+ phone:"M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1M11 19h2",
+ desktop:"M3 4h18v13H3zM12 17v3M8 21h8",
+ dark:"M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11",
+ light:"M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0M12 1v2M12 21v2M1 12h2M21 12h2M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2",
+ lock:"M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2",
+ down:"m6 9 6 6 6-6",back:"m15 5-7 7 7 7",external:"M10 5H4v15h15v-6M13 4h7v7M20 4l-10 10"
+};
+const $=id=>document.getElementById(id);
+function el(name,cls,text){
+ const node=document.createElement(name);
+ if(cls)node.className=cls;
+ if(text)node.textContent=text;
+ return node
+}
+function icon(name){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ p.setAttribute('d',paths[name]);svg.append(p);return svg
+}
+document.querySelectorAll('.logo').forEach(n=>n.append(icon('logo')));
+document.querySelectorAll('[data-icon]').forEach(n=>n.replaceWith(icon(n.dataset.icon)));
+$('back').append(icon('back'));
+$('theme').append(icon('light'));
+$('theme').onclick=()=>{
+ const light=document.documentElement.classList.toggle('light');
+ $('theme').replaceChildren(icon(light?'dark':'light'));
+};
+for(const name of ['desktop','phone'])$(name).onclick=()=>{
+ document.body.classList.toggle('compact',name==='phone');
+ for(const x of ['desktop','phone'])$(x).setAttribute('aria-pressed',String(x===name))
+};
+const groups=[
+ ['Channel posts',[['live','Live radar'],['leaders','Flight leaders'],['movement','Arrival alert']]],
+ ['Explore',[['radar/25','Radar map'],['airport/KOKC','Airport'],['nearby/distance','Flight list'],['flight/A1B001','Aircraft'],['route/A1B001','Route & weather']]],
+ ['Personal & help',[['dashboard/distance','My dashboard'],['help','Help menu'],['status','System status'],['privacy','Privacy']]]
+];
+paths.privacy=paths.lock;
+const nav={},titles={};
+for(const [name,entries] of groups){
+ const section=el('div','group'),group=el('optgroup');group.label=name;section.append(el('h2','kicker',name));
+ for(const [key,title] of entries){
+  const kind=key.split('/')[0],button=el('button','navlink');
+  button.append(icon(kind),title);button.onclick=()=>go(key);
+  section.append(button);nav[kind]={button,key};titles[kind]=title;
+  group.append(new Option(title,key))
+ }
+ $('nav').append(section);$('mobileNav').append(group)
+}
+$('mobileNav').onchange=e=>go(e.target.value);
+function timestamp(unix,format) {
+ if(format==='R'){
+  const elapsed=Math.max(0,now-Number(unix));
+  if(elapsed<6)return 'just now';
+  if(elapsed<60)return elapsed+' seconds ago';
+  if(elapsed<120)return 'a minute ago';
+  if(elapsed<3600)return Math.floor(elapsed/60)+' minutes ago';
+  return Math.floor(elapsed/3600)+'h ago'
+ }
+ return new Date(unix*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'})
+}
+// Only the limited Markdown produced by the bot is interpreted. Labels and
+// provider values always become text nodes.
+function markup(node,text=''){
+ const re=/\*\*(.+?)\*\*|\x60([^\x60]+)\x60|<t:(\d+):([A-Za-z])>/g;
+ let match,at=0;
+ text=text.replace(/\\([_*#|()~\[\]])/g,'$1');
+ while((match=re.exec(text))){
+  node.append(text.slice(at,match.index));
+  if(match[1])node.append(el('strong','',match[1]));
+  else if(match[2])node.append(el('code','',match[2]));
+  else node.append(el('span','stamp',timestamp(match[3],match[4])));
+  at=re.lastIndex
+ }
+ node.append(text.slice(at));return node
+}
+let timer;
+function notice(message){
+ $('notice').textContent=message;$('notice').hidden=false;
+ clearTimeout(timer);timer=setTimeout(()=>$('notice').hidden=true,3200)
+}
+const stack=[];
+let active='live',isPrivate=false;
+function back(){
+ if(stack.length){const item=stack.pop();show(item[0],item[1])}
+ else if(active!=='live')show('live',false)
+}
+$('back').onclick=back;
+function go(target,privateView=false,replace=false){
+ if(!cards[target]){
+  notice('This local sample focuses on KOKC. Other airports are available in the bot.');
+  return
+ }
+ if(!replace&&active!==target)stack.push([active,isPrivate]);
+ show(target,privateView)
+}
+const examples=Object.entries(cards).filter(([key])=>/^airport\/[A-Z]{4}$/.test(key));
+function findExamples(){
+ const fold=text=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+ const query=fold($('lookup').value).trim().replace(/\s+/g,' ');
+ const results=$('matches');results.replaceChildren();results.scrollTop=0;
+ const list=examples.filter(([key,data])=>fold(data.embed.title+' '+data.embed.description).includes(query));
+ list.sort(([a],[b])=>Number(b==='airport/KOKC')-Number(a==='airport/KOKC'));
+ for(const [key,{embed}] of list){
+  const button=el('button','opt'),title=embed.title.split('·').pop().trim();
+  const [airport,location]=embed.description.split('\n');
+  button.append(title+'  ·  '+location.split('·')[0].trim(),el('small','',airport.replaceAll('**','')));
+  button.onclick=()=>{$('finder').close();go(key,true)};
+  results.append(button)
+ }
+ if(!list.length)results.append(el('p','','No matching sample. Try London, Denver, Paris or OKC.'))
+}
+function findAirport(){
+ $('lookup').value='';findExamples();$('finder').showModal();$('lookup').focus()
+}
+$('lookup').oninput=findExamples;
+$('lookup').onkeydown=event=>{
+ if(event.key==='Enter')$('matches').querySelector('button')?.click()
+};
+$('dismissFinder').onclick=()=>$('finder').close();
+function click(action,value){
+ const [kind,id]=active.split('/'),base=active.split('/').slice(0,2).join('/');
+ if(kind==='airport'&&id!=='KOKC'&&['open-radar','open-traffic'].includes(action))return notice('The sample map covers KOKC. In Discord this opens the selected airport.');
+ const [radius,mode]=(id||'').split('-');
+ switch(action){
+  case 'open-flights':return go('nearby/distance',true);
+  case 'open-radar':return go('radar/'+(kind==='traffic'?id:'25'),true);
+  case 'open-guide':return go('help',true);
+  case 'open-dashboard':return go('dashboard/distance',true);
+  case 'open-airport':return go('airport/KOKC',true);
+  case 'open-traffic':return go('traffic/'+(kind==='radar'?id:'50'),true);
+  case 'pick-flight':return go('flight/'+value,true);
+  case 'details':return go('detail/'+id,isPrivate,true);
+  case 'overview':return go(kind==='airport'?base:'flight/'+id,isPrivate,true);
+  case 'next':return go(base+'/2',isPrivate,true);
+  case 'previous':return go(base,isPrivate,true);
+  case 'sort':return go(kind+'/'+value,isPrivate,true);
+  case 'guide-topic':return go(value==='home'?'help':'help/'+value,true,true);
+  case 'set-units':return notice('Sample only. The bot would save '+value+' units for your account.');
+  case 'airport-actions':return go(base+'/'+value,isPrivate,true);
+  case 'find-airport':return findAirport();
+  case 'airport':return value==='search'?findAirport():go('airport/'+value,true);
+  case 'aircraft-actions':
+   if(value==='watch')return notice('In Discord this opens a form for a private watch. No alert was saved.');
+   return go(value+'/'+id,true);
+  case 'traffic-filter':return go(kind+'/'+radius+(value==='all'?'':'-'+value),isPrivate,true);
+  case 'zoom-in':case 'zoom-out':{
+   const stops=[1,2,5,10,15,25,50,100,150,250];
+   const next=stops[stops.indexOf(Number(radius))+(action==='zoom-in'?-1:1)];
+   return go('radar/'+next+(mode?'-'+mode:''),true,true)
+  }
+  case 'refresh':return notice('Refreshed the sample. Positions stay fixed in this offline preview.');
+  case 'close':return back();
+  default:notice('This action is only available in Discord.')
+ }
+}
+function makeControl(item){
+ const action=(item.custom_id||'').split(':').pop();
+ if(item.type===2){
+  const button=el('button','btn style'+item.style);button.setAttribute('aria-label',item.label);
+  button.disabled=Boolean(item.disabled);
+  if(item.emoji)button.append(el('span','',item.emoji.name));
+  button.append(item.label);
+  if(item.url)button.append(icon('external'));
+  button.onclick=()=>item.url?notice('External links stay closed in this local preview.'):click(action);
+  return button
+ }
+ const selector=el('details'),summary=el('summary'),menu=el('div','menu');
+ const chosen=item.options.find(opt=>opt.default);
+ if(chosen&&chosen.emoji)summary.append(el('span','',chosen.emoji.name));
+ summary.append(chosen?chosen.label:item.placeholder,icon('down'));
+ for(const opt of item.options){
+  const button=el('button','opt'+(opt.default?' active':'')),label=el('span','',opt.label);
+  if(opt.emoji)button.append(el('span','',opt.emoji.name));
+  if(opt.description)label.append(el('small','',opt.description));
+  button.append(label);button.onclick=()=>{selector.open=false;click(action,opt.value)};menu.append(button)
+ }
+ selector.append(summary,menu);
+ selector.ontoggle=()=>{
+  if(!selector.open)return;
+  document.querySelectorAll('details[open]').forEach(node=>{if(node!==selector)node.open=false});
+  const box=selector.getBoundingClientRect();
+  selector.classList.toggle('up',window.innerHeight-box.bottom<310&&box.top>box.height+290)
+ };
+ return selector
+}
+document.addEventListener('click',e=>document.querySelectorAll('details[open]').forEach(menu=>{if(!menu.contains(e.target))menu.open=false}));
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details[open]').forEach(n=>n.open=false)});
+const hints={
+ live:'Try Radar for a private map, or open Flights to inspect a callsign. The shared board stays in place.',
+ leaders:'A flight that leads several categories appears once. Only recent airborne signals qualify.',
+ movement:'The bot infers airport movements from repeated signals. This example uses fictional flight data.',
+ radar:'Zoom in, filter by flight phase or click the map for a larger view. The center marker is the public airport.',
+ airport:'Open a weather report or use Switch airports to search by city, name or code.',
+ nearby:'Sort by speed or altitude, switch pages, or open one of the listed flights privately.',
+ flight:'Try Details or open the aircraft menu for the recent track and estimated route.',
+ dashboard:'A personal flight list with your own filters. The offline preview leaves saved preferences unchanged.',
+ route:'Choose a departure or arrival airport to explore its weather.',
+ help:'Pick a topic for short instructions. Administration is shown for this sample manager.',
+ status:'Detailed diagnostics stay separate from the public radar board.',
+ privacy:'The preview uses a public airport and synthetic observations. No receiver coordinates are included.'
+};
+function show(key,forcePrivate){
+ const data=cards[key],embed=data.embed,kind=key.split('/')[0];
+ active=key;isPrivate=Boolean(forcePrivate||data.private);
+ const group=({detail:'flight',traffic:'nearby',track:'flight',handoffs:'flight'})[kind]||kind;
+ $('title').textContent=({detail:'Aircraft details',traffic:'Airport traffic',track:'Recent track',handoffs:'Feeder handoffs'})[kind]||titles[group];
+ $('hint').textContent=hints[group];
+ $('mobileNav').value=nav[group].key;
+ for(const [name,n] of Object.entries(nav))n.button.setAttribute('aria-current',String(group===name));
+ $('back').disabled=!stack.length&&active==='live';
+ $('channel').textContent=({live:'live-radar',leaders:'flight-reports',movement:'airport-activity'})[kind]||'skyfeed';
+ $('scope').textContent=isPrivate?'Private view':'Shared post';
+ const card=$('card');card.style.setProperty('--stripe','#'+embed.color.toString(16).padStart(6,'0'));
+ card.replaceChildren(markup(el('h2'),embed.title));
+ if(embed.description)card.append(markup(el('div','desc'),embed.description));
+ for(const field of embed.fields||[]){
+  const group=el('div','field');group.append(markup(el('h3'),field.name),markup(el('div','value'),field.value));card.append(group)
+ }
+ if(data.image){
+  const img=el('img','map');img.src=data.image;img.alt=data.alt;img.tabIndex=0;img.setAttribute('role','button');
+  img.onclick=()=>{
+   $('fullImage').src=data.image;$('fullImage').alt=data.alt;$('imageTitle').textContent=embed.title;$('imageDialog').showModal()
+  };
+  img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();img.click()}};
+  card.append(img)
+ }
+ if(embed.footer||embed.timestamp)card.append(el('div','foot',[embed.footer?.text,embed.timestamp?'Today at 2:00 PM':''].filter(Boolean).join('  •  ')));
+ $('actions').replaceChildren();
+ for(const layout of data.rows||[]){
+  const row=el('div','row');for(const item of layout.components)row.append(makeControl(item));$('actions').append(row)
+ }
+ $('private').replaceChildren();
+ if(isPrivate){const line=el('div','private');line.append(icon('lock'),'Only you can see this');$('private').append(line)}
+ if(window.scrollY>60)window.scrollTo(0,0)
+}
+$('dismiss').onclick=()=>$('imageDialog').close();
+show(Object.hasOwn(cards,location.hash.slice(1))?location.hash.slice(1):'live',false);
+</script>
+</body>
+</html>

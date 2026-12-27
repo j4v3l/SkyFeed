@@ -1,6 +1,11 @@
 # SkyFeed operations
 
-## Read-only diagnostics on `dev`
+For ADSB-NIX, follow the [private administration and recovery guide](administration.md).
+Before the first upgrade, record `/settings roles list` and use the
+currently installed binary to make a consistent backup. A NixOS rollback
+can reapply role pins and cannot revert SQLite writes.
+
+## Read-only diagnostics
 
 Run `skyfeed doctor` on the same host or inside the running service container
 (`docker compose exec skyfeed /skyfeed doctor` with your normal Compose flags).
@@ -16,9 +21,67 @@ An exit code of 0 means all checks passed, 1 means a runtime check failed,
 and 2 means usage or configuration needs attention. Fix configuration first
 when the network checks are skipped.
 
+For automation, each of these commands writes one JSON object to stdout and
+keeps the same exit codes.
+
+```sh
+skyfeed config check --json
+skyfeed source check --json
+skyfeed doctor --json
+```
+
+A successful configuration check returns
+`{"api_version":1,"checks":[{"name":"configuration","severity":"ok","code":"ok"}]}`.
+A failed check uses severity `error` and a fixed code such as `invalid_configuration`,
+`stale`, `unreachable` or `not_ready`. Receiver metadata and raw errors stay
+out of the JSON. Run the text command locally for troubleshooting advice.
+
+### Monitoring on the private health listener
+
+```sh
+curl --fail http://127.0.0.1:9090/api/v1/status
+```
+
+Use the configured health port. Keep this listener private. The versioned
+endpoint returns HTTP 200 even during startup or degraded operation. Check
+`ready` or use `/readyz` for an HTTP readiness probe. The response includes
+`api_version`, `version`, `commit`, `status`, `live`, `ready`, and `uptime_seconds`.
+It omits free-form component messages, deployment IDs and location details.
+
+| Field | Meaning |
+| --- | --- |
+| `source.provider`, `source.age_seconds` | Active provider and age of the local aircraft snapshot. Age is null until the first fetch. |
+| `discord.gateway`, `discord.last_heartbeat_at` | Connection state and last acknowledged heartbeat in UTC. The timestamp is null until the first acknowledgment. |
+| `discord.queue_depth`, `discord.dropped` | Pending jobs and cumulative drops across the alert and Discord queues. |
+| `discord.alerts` | Successful alert sends, policy suppressions and final failures since process start, plus `last_delivery_at` in UTC or null before the first delivery. |
+
+The gateway is sampled every second. A disconnect clears readiness while
+automatic reconnection runs. A resumed session restores the Discord portion
+of readiness. A terminal gateway failure stops the service with an error so
+the process supervisor can restart it. During deployment allow time for
+Discord command synchronization before the first ready check.
+
+### Checking delivery in Discord
+
+Use the private `/audit` response for gateway, queue, alert and watch counts.
+An alert suppressed by a server pause, routine squawk mute, disabled category
+or category cooldown does not count as delivered. Quiet hours and watch
+cooldowns act before queuing. They do not increment the outbound suppression
+count. A category cooldown of zero disables that cooldown. Omitting the
+option sets it to 15 minutes. The dedicated emergency stream bypasses routine
+pauses, mutes and cooldowns. Its own category setting still applies.
+
+`/watch preview` checks the current personal schedule and server routing.
+The destination is shown only after Discord confirms the requester's access
+to a text or announcement channel. SkyFeed also checks its own posting and
+embed permissions. A preview does not reserve capacity or send a test alert.
+For databases with more than 500 enabled watches, the engine evaluates the
+first 500 enabled IDs in order. The others remain stored. Use `/watch list`
+and disable or remove unneeded rules to bring the count within the limit.
+
 ## Linux Compose permissions
 
-The `dev` image prepares `/var/lib/skyfeed` and `/var/lib/skyfeed-agent` with
+The v0.2.0 image prepares `/var/lib/skyfeed` and `/var/lib/skyfeed-agent` with
 mode `0700` for container UID 65532. New named volumes inherit those
 permissions. Existing populated volumes keep their previous ownership.
 Back them up before making changes. Avoid deleting a volume to fix permissions.
@@ -65,6 +128,27 @@ SKYFEED_IMAGE=skyfeed:local docker compose --env-file .env -f deploy/compose.yam
    shows the public airport code and radius only—never coordinates.
 7. When adsb.lol enrichment is enabled, confirm the `adsblol` component is
    `healthy` and `skyfeed_adsblol_requests_total` advances during live traffic.
+
+## Moving a local receiver
+
+1. Check that readsb has the current receiver position. A moved device
+   with an old static readsb setting will still select the old area.
+2. For automatic selection, set `SKYFEED_AIRCRAFT_PROVIDER_ORDER=readsb`
+   and `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=auto`. Remove both
+   `SKYFEED_PUBLIC_CENTER_LATITUDE` and `SKYFEED_PUBLIC_CENTER_LONGITUDE`
+   from every environment layer. Remove a fixed country override if the
+   domestic rankings should follow the airport.
+3. After applying a new configuration, check `/privacy` or the health
+   response's `privacy.public_airport_code`. Only a public airport code
+   should appear. An empty value can mean no usable position or no
+   scheduled-service airport within 100 NM.
+4. Confirm local weather with `/airport`. For a different location,
+   select a city or airport code without changing the station. Automatic
+   mode controls the local area and weather station. Other feeders keep
+   their own settings.
+
+Automatic selection needs v0.2.0 or later. On v0.1.3 set a fixed ICAO
+code and its published airport coordinates. Do not pass `auto` to that release.
 
 ## Receiver and aircraft-source failures
 
@@ -160,7 +244,7 @@ adsb.lol observations; ADSBDB routes never enter SQLite. Use the binary's
 supports hard links. SkyFeed creates new databases and backups with owner-only
 access. Check existing file permissions separately.
 
-On `dev`, run `skyfeed backup verify /absolute/backup.db [WORKDIR]` after each
+Run `skyfeed backup verify /absolute/backup.db [WORKDIR]` after each
 backup. It returns 0 only after an isolated restore, migration to the current
 schema, SQLite integrity and foreign-key checks, sample reads and cleanup.
 Any failure returns nonzero. Use this in the job that creates your backups.

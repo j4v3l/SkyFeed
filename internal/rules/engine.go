@@ -216,7 +216,7 @@ func (engine *Engine) Evaluate(snapshot *domain.Snapshot) ([]domain.Alert, []dom
 		if key.scope != actualScope {
 			continue
 		}
-		if record.seenSequence == sequence || !record.state.Active {
+		if record.seenSequence == sequence || (!record.state.Active && record.state.ConsecutiveMatches == 0) {
 			continue
 		}
 		if record.bestEffort {
@@ -523,7 +523,7 @@ func pruneScopeLocked(scoped *scopeState, now time.Time, index *Index, seenCap, 
 func buildAlert(rule compiledRule, actualScope domain.FeederID, aircraft domain.Aircraft, now time.Time) domain.Alert {
 	return domain.Alert{
 		ID: strconv.FormatInt(rule.rule.ID, 10) + ":" + aircraft.ICAO + ":" + strconv.FormatInt(now.Unix(), 10), RuleID: rule.rule.ID,
-		GuildID: rule.rule.GuildID, FeederID: actualScope, UserID: rule.rule.UserID, AircraftICAO: aircraft.ICAO, Callsign: aircraft.Callsign, ConditionFingerprint: rule.fingerprint,
+		GuildID: rule.rule.GuildID, FeederID: actualScope, UserID: rule.rule.UserID, AircraftICAO: aircraft.ICAO, Callsign: aircraft.Callsign, Squawk: aircraft.Squawk, ConditionFingerprint: rule.fingerprint,
 		Type: rule.rule.Type, Priority: domain.AlertNormal, Title: "Watch rule matched", Description: string(rule.rule.Type) + " matched " + aircraft.ICAO, Observation: domain.AlertObservationFromAircraft(aircraft), ObservedAt: now, Cooldown: rule.rule.Cooldown,
 	}
 }

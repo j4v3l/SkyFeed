@@ -5,19 +5,27 @@ title: Project status
 
 # Project status
 
-[v0.1.3](releases/v0.1.3.md) is the current public preview. A stable
+[v0.2.0](releases/v0.2.0.md) is a public preview. A stable
 release still requires validation on the deployment host and in a real guild.
 
-## New on dev
+## New in v0.2.0
+
+Local readsb metadata can select the nearest scheduled airport. The shared
+boards open private flight views. Try `/radar`, `/airport`, `/traffic` and
+`/help` in the [local card preview](../README.md#discord-interface) with
+`make preview` before registering the new command schema.
 
 All [eight roadmap items](roadmap.md) are implemented. Members can preview a
 watch, set quiet hours, save a private dashboard and inspect feeder handoffs.
 Administrators can review delivery history, and operators can compare
 completed traffic periods. The CLI adds `doctor` and `backup verify`.
 
-The development build uses Discord command schema 20 and SQLite schema 18.
+This preview uses Discord command schema 22 and SQLite schema 19.
+It includes [opt-in station administration](administration.md), shared
+settings validation, a read-only health API and an optional local assistant.
+Production writes remain off until a test-server pilot and explicit opt-in.
 Back up the database and use the [release checklist](release-readiness.md)
-before upgrading. These changes have not been promoted to the published image.
+before upgrading.
 
 ## Available in the preview
 

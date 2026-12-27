@@ -26,7 +26,13 @@ Depending on enabled features, SkyFeed may process:
   delivery status; deleted message content is not retained;
 - operational events and low-cardinality service logs needed for security,
   reliability, and troubleshooting;
-- live ADS-B aircraft observations supplied by the configured receiver;
+- live ADS-B aircraft observations supplied by the configured receiver
+- local readsb receiver metadata, including a position when available. In
+  automatic mode SkyFeed compares this position with a bundled airport list.
+  The airport code and city can reveal the general area in Discord. SkyFeed
+  does not send the receiver position to an airport search service
+- airport search text submitted through Discord. SkyFeed matches this text
+  in memory and sends only selected airport codes for weather lookups
 - transient aircraft and callsign lookup values sent to ADSBDB when enrichment
   is explicitly enabled;
 - callsigns and already-public aircraft positions sent to adsb.lol for route
@@ -37,6 +43,18 @@ Depending on enabled features, SkyFeed may process:
 - normalized, coordinate-stripped snapshots, feeder identifiers, signed
   sequence metadata, and approved public airport/area labels received from
   administrator-invited SkyFeed agents.
+
+On `dev`, an operator can enable a local station dashboard. A linked
+administrator can inspect authorized server settings and permitted Discord
+roles and channels. SkyFeed uses the station label, Discord account,
+membership and current permissions to check access. The dashboard cannot
+retrieve personal watch rules, quiet hours or private dashboards through
+this interface.
+
+With the optional local assistant enabled, SkyFeed passes a question from
+`/ask`, `/diagnose` or a direct mention to the configured station service.
+Flight answers can be public. Station diagnostics are private. SkyFeed does
+not save an assistant conversation history.
 
 SkyFeed does not request Discord's Message Content intent. It does not sell
 personal information or use information for advertising. ADSBDB route
@@ -66,6 +84,14 @@ end times and your chosen time zone. These preferences remain until replaced
 or removed. Use `/dashboard reset` or `/preferences quiet-hours clear:true`
 to remove the corresponding preference. Existing backups follow the server
 operator's retention schedule.
+
+Dashboard link codes, session proofs and pending reviews are temporary and
+kept in memory. For authorized changes and explicit tests, SkyFeed stores
+retry receipts with the server and actor IDs, request ID, time, scope,
+changed field names, affected record ID where applicable, revision and
+outcome. A later write removes receipts older than 90 days. Role handoffs
+also store the reviewed role IDs, approving account and a fingerprint of
+the backup. Operators manage their own backup copies and access logs.
 
 Moderation cases are retained for 365 days so authorized server staff can
 review actions and resolve disputes. They are then removed in bounded purge

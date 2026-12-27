@@ -19,6 +19,16 @@ service private. An invitation establishes a sender identity. Agree separately
 with the operator on what can be shown to the guild. Check the approved name,
 public area and airport reference before accepting traffic.
 
+### Automatic airport selection
+
+SkyFeed v0.2.0 embeds a [public-domain OurAirports subset](https://ourairports.com/data/).
+The [catalog notes](../internal/airports/README.md) describe the snapshot,
+filter and regeneration command. Selection compares the local readsb position
+with public airport coordinates in memory. No address or position lookup
+service receives the receiver position. The selected airport becomes visible
+to the guild and can identify the general area. The weather service receives
+airport and station codes. Use a fixed airport for external aircraft fallback.
+
 ### Airplanes.live
 
 The [provider's access plans](https://airplanes.live/api-plans/) describe

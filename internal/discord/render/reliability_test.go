@@ -18,7 +18,7 @@ func TestReliabilityPageSeparatesUptimeFromCurrentAndClosedGaps(t *testing.T) {
 	if len(embed.Fields) != 3 || embed.Fields[0].Name != "Station \\*A\\*" {
 		t.Fatalf("fields: %+v", embed.Fields)
 	}
-	for _, want := range []string{"80.00%", "Gaps** 2", "Current gap", "Recovered", "1m0s"} {
+	for _, want := range []string{"80.00%", "Gaps** 2", "Current gap", "Recovered", "1m"} {
 		if !strings.Contains(embed.Fields[0].Value, want) {
 			t.Fatalf("missing %s: %s", want, embed.Fields[0].Value)
 		}

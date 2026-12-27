@@ -1,0 +1,16 @@
+{
+  "title": "SkyFeed • Live radar  ·  KOKC",
+  "description": "Oklahoma City  ·  🟢 **Live**  ·  \u003ct:1699999998:R\u003e\n**1 aircraft**  ·  1 airborne  ·  0 on ground",
+  "timestamp": "2023-11-14T22:13:18Z",
+  "color": 2148772,
+  "footer": {
+    "text": "readsb"
+  },
+  "fields": [
+    {
+      "name": "Airport weather",
+      "value": "**VFR** · Visual conditions\nWind S 12 kt\nObserved \u003ct:1699999940:R\u003e",
+      "inline": false
+    }
+  ]
+}

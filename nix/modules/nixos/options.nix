@@ -91,6 +91,54 @@
       };
     };
 
+    autoAirport = lib.mkEnableOption "selecting the nearest public airport from readsb receiver metadata";
+
+    assistant = {
+      enable = lib.mkEnableOption "the optional local ADSB-NIX Discord assistant";
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 11435;
+        description = "Loopback port of the station assistant.";
+      };
+      tokenFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Absolute host path of the assistant token passed as a systemd credential.";
+      };
+    };
+
+    administration = {
+      enable = lib.mkEnableOption "private SkyFeed administration over a local Unix socket";
+      peerUser = lib.mkOption {
+        type = lib.types.strMatching "[a-z_][a-z0-9_-]{0,62}";
+        default = "adsb-dashboard";
+        description = "Only this service account may connect to the private control socket.";
+      };
+      stationName = lib.mkOption {
+        type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}";
+        default = "ADSB-NIX";
+        description = "Public station label shown during private Discord confirmation.";
+      };
+      writeSections = lib.mkOption {
+        type = lib.types.listOf (lib.types.enum [ "channels" "defaults" "roles" "alerts" "reports" "watches" ]);
+        default = [ ];
+        description = "Explicit dashboard write grants. Empty keeps every dashboard section read-only.";
+      };
+    };
+
+    roleOwnership = {
+      mode = lib.mkOption {
+        type = lib.types.enum [ "pinned" "skyfeed" ];
+        default = "pinned";
+        description = "Keep existing startup pins, or consume an approved SkyFeed handoff. The latter unsets all three startup role IDs.";
+      };
+      backupFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Absolute host path of the private, consistent pre-upgrade backup used for a one-time role handoff. Keep this outside the Nix store.";
+      };
+    };
+
     migrateOnStart = lib.mkOption {
       type = lib.types.bool;
       default = true;

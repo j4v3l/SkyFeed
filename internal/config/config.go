@@ -17,14 +17,17 @@ const maxTokenBytes = 4096
 const defaultHealthAddr = "127.0.0.1:9090"
 
 type Discord struct {
-	TokenFile       string
-	Token           Secret
-	ApplicationID   uint64
-	GuildID         uint64
-	GlobalCommands  bool
-	AdminRoleID     uint64
-	OperatorRoleID  uint64
-	ModeratorRoleID uint64
+	TokenFile                        string
+	Token                            Secret
+	ApplicationID                    uint64
+	GuildID                          uint64
+	GlobalCommands                   bool
+	AdminRoleID                      uint64
+	OperatorRoleID                   uint64
+	ModeratorRoleID                  uint64
+	DashboardLink                    bool
+	AssistantURL, AssistantTokenFile string
+	AssistantToken                   Secret
 }
 
 type ADSB struct {
@@ -35,6 +38,7 @@ type ADSB struct {
 }
 
 type AirplanesLive struct {
+	AutoAirport        bool
 	PublicAirportCode  string
 	DomesticCountryISO string
 	Latitude           *float64
@@ -80,7 +84,15 @@ type AgentIngress struct {
 	MaxBodyBytes int
 }
 
+type Administration struct {
+	Socket, PeerUser, Station string
+	AllowWrites               bool
+	WriteSections             []string
+	RoleMode, RoleBackup      string
+}
+
 type Config struct {
+	Administration        Administration
 	Discord               Discord
 	ADSB                  ADSB
 	AirplanesLive         AirplanesLive
@@ -155,6 +167,8 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 	}
 
 	cfg.Discord.TokenFile = env(lookup, "SKYFEED_DISCORD_TOKEN_FILE", "")
+	cfg.Discord.AssistantURL = strings.TrimSuffix(env(lookup, "SKYFEED_ASSISTANT_URL", ""), "/")
+	cfg.Discord.AssistantTokenFile = env(lookup, "SKYFEED_ASSISTANT_TOKEN_FILE", "")
 	cfg.DatabasePath = env(lookup, "SKYFEED_DATABASE_PATH", cfg.DatabasePath)
 	cfg.HealthAddr = env(lookup, "SKYFEED_HEALTH_ADDR", cfg.HealthAddr)
 	cfg.PprofAddr = env(lookup, "SKYFEED_PPROF_ADDR", "")
@@ -163,6 +177,20 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 	cfg.LogFormat = strings.ToLower(env(lookup, "SKYFEED_LOG_FORMAT", cfg.LogFormat))
 
 	var err error
+	cfg.Administration = Administration{
+		Socket:     env(lookup, "SKYFEED_ADMIN_SOCKET", ""),
+		PeerUser:   env(lookup, "SKYFEED_ADMIN_PEER", ""),
+		Station:    env(lookup, "SKYFEED_ADMIN_STATION", ""),
+		RoleMode:   env(lookup, "SKYFEED_ROLE_MODE", "pinned"),
+		RoleBackup: env(lookup, "SKYFEED_ROLE_BACKUP", ""),
+	}
+	cfg.Discord.DashboardLink = cfg.Administration.Socket != ""
+	if cfg.Administration.AllowWrites, err = parseBool(lookup, "SKYFEED_ADMIN_WRITES", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.Administration.AllowWrites {
+		cfg.Administration.WriteSections = strings.Split(env(lookup, "SKYFEED_ADMIN_SECTIONS", "channels,defaults"), ",")
+	}
 	if cfg.Discord.ApplicationID, err = parseUint(lookup, "SKYFEED_DISCORD_APPLICATION_ID", 0); err != nil {
 		return Config{}, err
 	}
@@ -298,6 +326,10 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 		}
 	}
 	cfg.AirplanesLive.PublicAirportCode = strings.ToUpper(env(lookup, "SKYFEED_PUBLIC_CENTER_AIRPORT_CODE", ""))
+	if cfg.AirplanesLive.PublicAirportCode == "AUTO" {
+		cfg.AirplanesLive.AutoAirport = true
+		cfg.AirplanesLive.PublicAirportCode = ""
+	}
 	cfg.AirplanesLive.DomesticCountryISO = strings.ToUpper(strings.TrimSpace(env(lookup, "SKYFEED_DOMESTIC_COUNTRY_ISO", "")))
 	if cfg.AirplanesLive.DomesticCountryISO == "" {
 		cfg.AirplanesLive.DomesticCountryISO = InferDomesticCountryISO(cfg.AirplanesLive.PublicAirportCode)
@@ -327,6 +359,14 @@ func LoadWith(lookup LookupEnv, readFile ReadFile) (Config, error) {
 		return Config{}, fmt.Errorf("SKYFEED_DISCORD_TOKEN_FILE: token contains whitespace")
 	}
 	cfg.Discord.Token = newSecret(token)
+	if cfg.Discord.AssistantURL != "" {
+		raw, err := readFile(cfg.Discord.AssistantTokenFile)
+		credential := strings.TrimSpace(string(raw))
+		if err != nil || len(raw) > maxTokenBytes || len(credential) < 32 || credential == token || strings.ContainsAny(credential, " \t\r\n") {
+			return Config{}, fmt.Errorf("SKYFEED_ASSISTANT_TOKEN_FILE requires a separate valid assistant credential")
+		}
+		cfg.Discord.AssistantToken = newSecret(credential)
+	}
 
 	return cfg, nil
 }

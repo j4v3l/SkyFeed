@@ -34,6 +34,7 @@ type feederEntry struct {
 type FeederManager struct {
 	mu                sync.RWMutex
 	feeders           map[domain.FeederID]*feederEntry
+	localAirport      *domain.Airport
 	current           atomic.Pointer[domain.Snapshot]
 	dirty             chan struct{}
 	interval          time.Duration
@@ -92,6 +93,9 @@ func (manager *FeederManager) Register(descriptor domain.FeederDescriptor) error
 	if entry == nil {
 		entry = &feederEntry{}
 		manager.feeders[id] = entry
+	}
+	if id == domain.FeederLocal && manager.localAirport != nil {
+		applyLocalAirport(&descriptor, *manager.localAirport)
 	}
 	entry.descriptor = descriptor
 	if !descriptor.Enabled {
@@ -390,7 +394,18 @@ func (manager *FeederManager) rebuild() (*domain.Snapshot, time.Time) {
 	for index, icao := range keys {
 		value := chosen[icao]
 		item := value.snapshot.Aircraft[value.aircraftIndex]
-		if !domain.EmergencyActive(item) && value.emergencySnapshot != nil {
+		// Seen ages are relative to their source sample. A newer update from
+		// another station must not make old tracks look fresh on the map.
+		if from := value.snapshot.FetchedAt; from.Before(fetchedAt) {
+			item.Seen = fetchedAt.Sub(from.Add(-max(0, item.Seen)))
+			if item.HasPosition {
+				item.SeenPosition = fetchedAt.Sub(from.Add(-max(0, item.SeenPosition)))
+			}
+		}
+		// A fresh ordinary observation must not renew an old alert from
+		// another station. A recent conflicting emergency still wins.
+		if !domain.EmergencyActive(item) && value.emergencySnapshot != nil &&
+			value.emergencyAt >= fetchedAt.Add(-domain.LiveObservationMaxAge).UnixNano() {
 			emergency := value.emergencySnapshot.Aircraft[value.emergencyIndex]
 			item.Emergency = emergency.Emergency
 			item.Squawk = emergency.Squawk
@@ -474,6 +489,11 @@ func aggregateHealth(snapshots []*domain.Snapshot) domain.Health {
 			result.Stats.Status = domain.HealthDegraded
 		}
 	}
+	// In a single-station installation, an offline source is an outage,
+	// not a partial reduction in coverage.
+	if len(snapshots) == 1 {
+		result.Aircraft.Status = snapshots[0].Health.Aircraft.Status
+	}
 	return result
 }
 
@@ -482,4 +502,24 @@ func later(left, right time.Time) time.Time {
 		return right
 	}
 	return left
+}
+
+// SetLocalAirport overlays the public catalog record on the in-memory local
+// descriptor. Re-registering an administrator's edited label preserves it.
+func (manager *FeederManager) SetLocalAirport(airport domain.Airport) domain.FeederDescriptor {
+	manager.mu.Lock()
+	manager.localAirport = &airport
+	var current domain.FeederDescriptor
+	if entry := manager.feeders[domain.FeederLocal]; entry != nil {
+		applyLocalAirport(&entry.descriptor, airport)
+		current = entry.descriptor
+	}
+	manager.mu.Unlock()
+	manager.markDirty()
+	return current
+}
+
+func applyLocalAirport(d *domain.FeederDescriptor, airport domain.Airport) {
+	d.AirportICAO, d.PublicArea, d.WeatherStationICAO = airport.ICAO, airport.ICAO, ""
+	d.Latitude, d.Longitude, d.HasCenter = airport.Latitude, airport.Longitude, airport.HasPosition
 }

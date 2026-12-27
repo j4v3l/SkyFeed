@@ -49,8 +49,8 @@ func TestImperialWeatherAndRawReports(t *testing.T) {
 		HasTemperature: true, TemperatureC: 20, HasDewpoint: true, DewpointC: 10,
 		HasAltimeter: true, AltimeterInHg: 29.92, Clouds: []WeatherCloudView{{Cover: "SCT", BaseFeet: 4000, HasBase: true}},
 	}, domain.AirportActivity{}, "weather-details", now, domain.UnitsImperial)
-	values := embedFieldValues(embed)
-	for _, want := range []string{"elevation 1000 ft", "14 mph", "6.0 statute miles", "temperature 68°F", "dew point 50°F", "29.92 inHg", "4,000 ft", "231453Z", "231100Z"} {
+	values := embed.Description + "\n" + embedFieldValues(embed)
+	for _, want := range []string{"Elevation 1000 ft", "14 mph", "6.0 statute miles", "**Temperature** 68°F", "**Dew point** 50°F", "29.92 inHg", "4,000 ft", "231453Z", "231100Z"} {
 		if !strings.Contains(values, want) {
 			t.Fatalf("imperial weather missing %q: %q", want, values)
 		}

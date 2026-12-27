@@ -287,3 +287,31 @@ func BenchmarkRuleEngine(b *testing.B) {
 func ruleSnapshot(now time.Time, aircraft domain.Aircraft) *domain.Snapshot {
 	return &domain.Snapshot{PublishedAt: now, Aircraft: []domain.Aircraft{aircraft}, ByICAO: map[string]int{aircraft.ICAO: 0}}
 }
+
+func TestMissingObservationBreaksWatchStreak(t *testing.T) {
+	rule := domain.WatchRule{ID: 1, Type: domain.RuleSquawk, Value: "1200", Enabled: true, MinimumObservations: 2}
+	engine := NewEngine([]domain.WatchRule{rule}, nil)
+	now := time.Now()
+	match := domain.Aircraft{ICAO: "ABC123", Squawk: "1200"}
+	engine.Evaluate(ruleSnapshot(now, match))
+	_, updates := engine.Evaluate(&domain.Snapshot{PublishedAt: now.Add(time.Second)})
+	if len(updates) != 1 || updates[0].ConsecutiveMatches != 0 {
+		t.Fatalf("streak did not clear: %+v", updates)
+	}
+	for _, e := range []*Engine{engine, NewEngine([]domain.WatchRule{rule}, updates)} {
+		if alerts, _ := e.Evaluate(ruleSnapshot(now.Add(2*time.Second), match)); len(alerts) != 0 {
+			t.Fatal("nonconsecutive match fired")
+		}
+		if alerts, _ := e.Evaluate(ruleSnapshot(now.Add(3*time.Second), match)); len(alerts) != 1 {
+			t.Fatal("consecutive match lost")
+		}
+	}
+}
+
+func TestRoutineSquawkWatchCarriesObservedCode(t *testing.T) {
+	rule := domain.WatchRule{ID: 1, Type: domain.RuleSquawk, Value: "0123", Enabled: true, MinimumObservations: 1}
+	alerts, _ := NewEngine([]domain.WatchRule{rule}, nil).Evaluate(ruleSnapshot(time.Now(), domain.Aircraft{ICAO: "ABC123", Squawk: "0123"}))
+	if len(alerts) != 1 || alerts[0].Squawk != "0123" {
+		t.Fatalf("squawk alert: %+v", alerts)
+	}
+}

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -142,5 +143,72 @@ func TestCLIBackupVerificationRoundTrip(t *testing.T) {
 	current, err := os.Stat(db)
 	if err != nil || !os.SameFile(original, current) || !current.ModTime().Equal(original.ModTime()) {
 		t.Fatal("verification modified live database")
+	}
+}
+
+func TestJSONDiagnostics(t *testing.T) {
+	var broken atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broken.Load() {
+			http.Error(w, "sensitive upstream", http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/data/aircraft.json":
+			fmt.Fprintf(w, `{"now":%d,"aircraft":[]}`, time.Now().Unix())
+		case "/data/receiver.json":
+			fmt.Fprint(w, `{"version":"sensitive","refresh":1000,"lat":45.234,"lon":-82.34}`)
+		case "/data/stats.json":
+			fmt.Fprint(w, `{"latest":{"start":1787414370,"end":1787414400,"messages":10}}`)
+		case "/healthz":
+			fmt.Fprint(w, `{"live":true,"ready":true,"status":"healthy"}`)
+		default:
+			t.Error("unexpected endpoint")
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	env := map[string]string{
+		"SKYFEED_DISCORD_TOKEN_FILE": filepath.Join(dir, "sensitive.token"), "SKYFEED_DISCORD_APPLICATION_ID": "1", "SKYFEED_DISCORD_GUILD_ID": "123456789",
+		"SKYFEED_ADSB_BASE_URL": server.URL + "/data", "SKYFEED_HEALTH_ADDR": strings.TrimPrefix(server.URL, "http://"), "SKYFEED_DATABASE_PATH": filepath.Join(dir, "sensitive.db"),
+	}
+	for _, cmd := range []string{"config check", "source check", "doctor"} {
+		for _, want := range []int{ExitSuccess, ExitRuntime, ExitUsage} {
+			if cmd == "config check" && want == ExitRuntime {
+				continue
+			}
+			broken.Store(want == ExitRuntime)
+			env["SKYFEED_DISCORD_GUILD_ID"] = "123456789"
+			if want == ExitUsage {
+				env["SKYFEED_DISCORD_GUILD_ID"] = "sensitive"
+			}
+			var out, diagnostics bytes.Buffer
+			cli := NewCLI(&out, &diagnostics)
+			cli.LookupEnv = func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+			cli.ReadFile = func(string) ([]byte, error) { return []byte("sensitive"), nil }
+			code := cli.Execute(t.Context(), strings.Fields(cmd+" --json"))
+			var report diagnosticReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != want || report.APIVersion != 1 || len(report.Checks) == 0 || diagnostics.Len() != 0 {
+				t.Fatalf("%s want %d got %d: %v %s %s", cmd, want, code, err, out.String(), diagnostics.String())
+			}
+			failed := false
+			for _, check := range report.Checks {
+				if check.Name == "" || check.Code == "" || check.Severity == "" {
+					t.Fatal(check)
+				}
+				failed = failed || check.Severity == "error"
+			}
+			if failed != (want != ExitSuccess) {
+				t.Fatal(report)
+			}
+			for _, key := range []string{"sensitive", "127.0.0.1", "45.234", "123456789", dir} {
+				if strings.Contains(out.String(), key) {
+					t.Fatalf("%s leaked %s", cmd, key)
+				}
+			}
+		}
+	}
+	if _, err := os.Stat(env["SKYFEED_DATABASE_PATH"]); !os.IsNotExist(err) {
+		t.Fatal("opened database")
 	}
 }

@@ -142,18 +142,18 @@ func PageDescription(noun string, total, start, end, page, maxPage int) string {
 }
 
 func Info(view, description string, now time.Time) discord.Embed {
-	return BoundEmbed(base(view, Radar, now).WithDescription("🟢 **DONE**\n" + PlainText(description)))
+	return BoundEmbed(base(view, Radar, now).WithDescription(PlainText(description)))
 }
 
 // InfoMarkup renders presentation-owned markup. Callers must sanitize every
 // user-controlled fragment before constructing description.
 func InfoMarkup(view, description string, now time.Time) discord.Embed {
-	return BoundEmbed(base(view, Radar, now).WithDescription("🟢 **DONE**\n" + description))
+	return BoundEmbed(base(view, Radar, now).WithDescription(description))
 }
 
 func Error(description string, now time.Time) discord.Embed {
 	return BoundEmbed(base("Error", Caution, now).
-		WithDescription("🟡 **NEEDS ATTENTION**\n" + PlainText(description)))
+		WithDescription(PlainText(description)))
 }
 
 type FeederListItem struct {
@@ -187,10 +187,10 @@ func FeedersPage(items []FeederListItem, page, pageSize int, now time.Time) disc
 	return BoundEmbed(embed)
 }
 
-func WatchRulesPage(rules []domain.WatchRule, page, pageSize int, now time.Time) discord.Embed {
-	start, end, page, maxPage := PageBounds(len(rules), page, pageSize)
-	embed := base("Watch rules", Scope, now).WithDescription(PageDescription("watch rules", len(rules), start, end, page, maxPage))
-	for _, rule := range rules[start:end] {
+func WatchRulesPage(rules []domain.WatchRule, total, page, pageSize int, now time.Time) discord.Embed {
+	start, end, page, maxPage := PageBounds(total, page, pageSize)
+	embed := base("Watch rules", Scope, now).WithDescription(PageDescription("watch rules", total, start, end, page, maxPage))
+	for _, rule := range rules {
 		state, icon := "Disabled", "⚪"
 		if rule.Enabled {
 			state, icon = "Enabled", "🟢"

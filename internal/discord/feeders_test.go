@@ -102,6 +102,7 @@ func TestFeederRenameIsAuthorizedPersistentAndImmediatelyVisible(t *testing.T) {
 	}
 	router := NewRouter(manager, NewSessionManager(100, 10, time.Minute), 42, time.Now())
 	router.SetRepository(repository)
+	testControl(t, router, repository)
 
 	denied := &responseRecorder{}
 	if err := router.HandleCommand(CommandRequest{

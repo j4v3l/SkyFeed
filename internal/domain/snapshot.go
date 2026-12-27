@@ -2,6 +2,10 @@ package domain
 
 import "time"
 
+// LiveObservationMaxAge bounds the traffic displayed on a current radar map
+// and the amount of time a reported emergency can carry across feeder updates.
+const LiveObservationMaxAge = 30 * time.Second
+
 type HealthStatus string
 
 const (
@@ -80,4 +84,14 @@ func (snapshot *Snapshot) LookupICAO(icao string) (Aircraft, bool) {
 		return Aircraft{}, false
 	}
 	return snapshot.Aircraft[index], true
+}
+
+// LiveObservationWindow returns the remaining allowance for Seen and
+// SeenPosition, which are measured relative to the source sample.
+func (snapshot *Snapshot) LiveObservationWindow(now time.Time) (time.Duration, bool) {
+	if snapshot == nil || snapshot.FetchedAt.IsZero() || (snapshot.Health.Aircraft.Status != HealthHealthy && snapshot.Health.Aircraft.Status != HealthDegraded) {
+		return 0, false
+	}
+	remaining := LiveObservationMaxAge - max(0, now.Sub(snapshot.FetchedAt))
+	return remaining, remaining >= 0
 }

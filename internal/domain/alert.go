@@ -83,6 +83,7 @@ type Alert struct {
 	UserID               uint64
 	AircraftICAO         string
 	Callsign             string
+	Squawk               string
 	ConditionFingerprint string
 	Type                 RuleType
 	Priority             AlertPriority

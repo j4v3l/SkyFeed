@@ -29,10 +29,32 @@ Administrator permission provides the initial bootstrap.
   the admin must be a thread member or have Manage Threads. SkyFeed also
   needs access to the target thread.
 
-The bot itself should receive only the permissions it needs: View Channels,
-Send Messages, Embed Links, Read Message History, Manage Messages, Moderate
-Members, Kick Members, and Ban Members. Attach Files is optional. Do not grant
-Administrator, Manage Roles, Message Content, or privileged member intents.
+Grant View Channels, Send Messages, Embed Links and Read Message History
+where the bot posts. Enable Manage Messages, Moderate Members, Kick Members
+and Ban Members only for the moderation features you use. Allow Attach Files
+for radar and recent track images. Without it, SkyFeed can still show text and
+controls. Leave Administrator, Manage Roles, Message Content and privileged
+member intents disabled.
+
+## Managing server settings
+
+A nonzero startup role ID is a pin. Both editors show it as managed by the
+host. Use `/settings roles list` for effective and configured mappings.
+Binding changes require a private confirmation from the original caller.
+Unbound, deleted and host-managed roles are separate states.
+
+[Station administration](administration.md) requires both a station Admin
+login and a private Discord link. `/settings dashboard link`, `approve`
+and `unlink` appear when the host enables the socket. The same permission
+and role checks apply to both editors. Native Discord grants remain in
+Discord. The shared live message supports `/settings layout`. Removing
+a channel binding with `/settings clear-channel` leaves old posts intact.
+
+The optional station assistant accepts public flight questions through
+`/ask` and direct mentions in the configured server. `/diagnose` is
+private and requires an operator-or-higher tier with Manage Server or
+Discord administrative recovery. No assistant commands are registered
+when the integration is disabled.
 
 ## Moderation records
 

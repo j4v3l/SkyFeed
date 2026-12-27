@@ -3,10 +3,22 @@
 Notable user-facing changes are recorded here. SkyFeed follows semantic
 versioning after the first public preview.
 
-## Unreleased
+## 0.2.0 - 2026-12-27
 
 ### Added
 
+- [Private ADSB-NIX administration](docs/administration.md) with linked
+  Discord accounts, read-only inspection, command access checks and
+  separate write grants for each settings section.
+- Reviewed channel routing, emergency safeguards, in-place report and
+  shared watch edits, default units, feeder and live message layout.
+- Native support for the optional ADSB-NIX assistant and a private
+  `/diagnose` command with live authorization.
+- Automatic airport selection from local readsb metadata, offline city and
+  airport search from the help menu, and nearby airport switching.
+- A private `/radar` map with zoom and flight-phase filters. Public boards
+  and private help menus link to airport, traffic and aircraft cards.
+- `make preview` builds an offline card gallery using sample observations.
 - Private personal dashboards, watch previews, daily quiet hours and recent
   feeder handoffs in aircraft cards.
 - A private feeder reliability view and traffic comparisons for completed UTC
@@ -16,8 +28,13 @@ versioning after the first public preview.
 
 ### Changed
 
-- The development build uses Discord command schema 20 and SQLite schema 18.
-  Back up before upgrading. Older report rows have unknown minute coverage.
+- Flight leaders group repeated rankings. Aircraft ages now account for
+  older observations when several feeders report at different times.
+- SkyFeed now uses Discord command schema 22 and SQLite schema 19.
+  Before the first upgrade or restart, record `/settings roles list` and
+  make a verified backup. Older report rows have unknown minute coverage.
+- Nonzero startup role IDs are locked in both Discord and the station.
+  A reviewed handoff can move them into SkyFeed after two verified starts.
 - Updated Go, container, Nix and dependency pins. The existing CI workflow now
   verifies fresh data volumes, offline recovery and new commit attribution.
 - Reduced per-sample copying in bounded aircraft history and added a
@@ -25,6 +42,8 @@ versioning after the first public preview.
 
 ### Fixed
 
+- Queued reports and watch matches are rechecked before delivery. Server
+  edits share one revision and retry receipts across both interfaces.
 - Agent recovery, single-use confirmations, local file handling, feeder
   capacity enforcement and command option delivery.
 - Fresh non-root Compose installations now initialize private state paths.

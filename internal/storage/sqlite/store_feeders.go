@@ -64,7 +64,7 @@ func (store *Store) Feeder(ctx context.Context, id domain.FeederID) (storage.Fee
 func (store *Store) Feeders(ctx context.Context, guildID uint64, limit int) ([]storage.Feeder, error) {
 	// Include the local row and one overflow row for startup validation.
 	limit = min(max(limit, 1), domain.MaxCommunityFeeders+2)
-	rows, err := store.db.QueryContext(ctx, feederSelect+` WHERE guild_id=? ORDER BY display_name, id LIMIT ?`, guildID, limit)
+	rows, err := store.q().QueryContext(ctx, feederSelect+` WHERE guild_id=? ORDER BY display_name, id LIMIT ?`, guildID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list feeders: %w", err)
 	}

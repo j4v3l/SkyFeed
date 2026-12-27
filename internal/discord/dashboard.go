@@ -187,6 +187,6 @@ func dashboardEmbed(embed disgocord.Embed, session Session, scope string, live b
 	if session.Squawk != "" {
 		filters = append(filters, "Squawk "+session.Squawk)
 	}
-	embed.Description = strings.Join(filters, " • ") + "\n" + embed.Description + "\nUse `/dashboard save` to replace this view or `/dashboard reset` to clear it."
+	embed.Description = render.Facts(filters...) + "\n" + embed.Description
 	return embed
 }

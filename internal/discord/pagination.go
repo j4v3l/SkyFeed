@@ -8,16 +8,16 @@ import (
 	disgocord "github.com/disgoorg/disgo/discord"
 	"github.com/j4v3l/SkyFeed/internal/discord/render"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/storage"
 )
 
 const (
-	viewFeederReliability    = "feeder-reliability"
-	viewFeedersList          = "feeders-list"
-	viewWatchRulesList       = "watch-rules-list"
-	viewAlertConfigsList     = "alert-configs-list"
-	viewReportSchedulesList  = "report-schedules-list"
-	viewModerationHistory    = "moderation-history"
-	maximumStoredListRecords = 250
+	viewFeederReliability   = "feeder-reliability"
+	viewFeedersList         = "feeders-list"
+	viewWatchRulesList      = "watch-rules-list"
+	viewAlertConfigsList    = "alert-configs-list"
+	viewReportSchedulesList = "report-schedules-list"
+	viewModerationHistory   = "moderation-history"
 )
 
 func isStoredListView(view string) bool {
@@ -135,6 +135,9 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 		items := make([]render.FeederListItem, 0, len(feeders))
 		for _, feeder := range feeders {
 			summary := health[feeder.Descriptor.ID]
+			if summary.ID == domain.FeederLocal && router.privacy.AutomaticAirport {
+				feeder.Descriptor = summary.FeederDescriptor
+			}
 			state := "offline"
 			if !feeder.Descriptor.Enabled {
 				state = "disabled"
@@ -149,21 +152,12 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 		total = len(items)
 		embed = render.FeedersPage(items, session.Page, session.PageSize, now)
 	case viewWatchRulesList:
-		rules, err := router.repository.WatchRules(ctx, session.GuildID, session.UserID, maximumStoredListRecords)
+		rules, count, err := router.repository.VisibleWatchPage(ctx, session.GuildID, session.UserID, storage.WatchFilter{Feeder: session.FeederID, Page: session.Page, Size: session.PageSize})
 		if err != nil {
 			return disgocord.MessageCreate{}, err
 		}
-		if session.FeederID != "" && session.FeederID != domain.FeederAll {
-			filtered := rules[:0]
-			for _, rule := range rules {
-				if rule.FeederScope == session.FeederID {
-					filtered = append(filtered, rule)
-				}
-			}
-			rules = filtered
-		}
-		total = len(rules)
-		embed = render.WatchRulesPage(rules, session.Page, session.PageSize, now)
+		total = count
+		embed = render.WatchRulesPage(rules, total, session.Page, session.PageSize, now)
 	case viewAlertConfigsList:
 		values, err := router.repository.AlertConfigs(ctx, session.GuildID)
 		if err != nil {
@@ -197,14 +191,21 @@ func (router *Router) storedListMessage(session Session) (disgocord.MessageCreat
 }
 
 func (router *Router) pagedControls(message disgocord.MessageCreate, session Session, maxPage int) disgocord.MessageCreate {
-	previousID, _ := CustomID(session.ID, "previous")
-	nextID, _ := CustomID(session.ID, "next")
-	refreshID, _ := CustomID(session.ID, "refresh")
-	closeID, _ := CustomID(session.ID, "close")
-	return message.AddActionRow(
-		disgocord.NewSecondaryButton("Previous", previousID).WithDisabled(session.Page <= 0),
-		disgocord.NewSecondaryButton("Refresh", refreshID),
-		disgocord.NewSecondaryButton("Next", nextID).WithDisabled(session.Page >= maxPage),
-		disgocord.NewDangerButton("Close", closeID),
-	)
+	controls := make([]disgocord.InteractiveComponent, 0, 4)
+	if maxPage > 0 {
+		controls = append(controls, shortcut(session.ID, "previous", "Previous", "").WithDisabled(session.Page <= 0))
+	}
+	controls = append(controls, shortcut(session.ID, "refresh", "Refresh", "").WithStyle(disgocord.ButtonStylePrimary))
+	if maxPage > 0 {
+		controls = append(controls, shortcut(session.ID, "next", "Next", "").WithDisabled(session.Page >= maxPage))
+	}
+	if session.View == "traffic" || ((session.View == "nearby" || session.View == viewDashboard) && router.referenceAirport(session.FeederID).HasPosition) {
+		if maxPage > 0 {
+			message = message.AddActionRow(controls...)
+			controls = nil
+		}
+		controls = append(controls, shortcut(session.ID, "open-radar", "Radar", ""), shortcut(session.ID, "open-airport", "Airport", ""))
+	}
+	controls = append(controls, shortcut(session.ID, "close", "Close", ""))
+	return message.AddActionRow(controls...)
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/j4v3l/SkyFeed/internal/domain"
 	"github.com/j4v3l/SkyFeed/internal/enrichment"
 	"github.com/j4v3l/SkyFeed/internal/privacy"
+	"github.com/j4v3l/SkyFeed/internal/state"
 	"github.com/j4v3l/SkyFeed/internal/weather/aviationweather"
 )
 
@@ -74,7 +77,7 @@ func (router *Router) handleRoute(request CommandRequest, responder InteractionR
 		return responder.CreateMessage(errorMessage("Route data is temporarily unavailable. Try again shortly."))
 	}
 	if found {
-		return responder.CreateMessage(render.SafeMessage(router.routeEmbed(route, aircraft), false))
+		return responder.CreateMessage(router.routeMessage(request, route, aircraft))
 	}
 	_ = responder.CreateMessage(render.SafeMessage(render.LookingUp("Route", callsign, router.now()), false))
 	router.routes.EnqueueRoute(routeRequest)
@@ -87,16 +90,20 @@ func (router *Router) handleRoute(request CommandRequest, responder InteractionR
 	if err != nil {
 		return responder.UpdateMessage(messageUpdate(errorMessage("Route lookup is temporarily unavailable. Try again shortly.")))
 	}
-	return responder.UpdateMessage(messageUpdate(render.SafeMessage(router.routeEmbed(route, aircraft), false)))
+	return responder.UpdateMessage(messageUpdate(router.routeMessage(request, route, aircraft)))
 }
 
 func (router *Router) handleAirport(request CommandRequest, responder InteractionResponder) error {
-	code := strings.ToUpper(strings.TrimSpace(request.Strings["code"]))
-	if _, ok := enrichment.NormalizeAirportCode(code); !ok {
-		return responder.CreateMessage(errorMessage("Enter a valid four-character ICAO airport code."))
+	reference, problem := router.chooseAirport(request.Strings["code"], requestFeederID(request))
+	if problem != "" {
+		if strings.TrimSpace(request.Strings["code"]) == "" {
+			return router.missingAirport(request, responder)
+		}
+		return responder.CreateMessage(errorMessage(problem))
 	}
-	if router.routes == nil {
-		message, err := router.newAirportMessage(request, domain.Airport{ICAO: code})
+	code := reference.ICAO
+	if router.routes == nil || reference.HasPosition {
+		message, err := router.newAirportMessage(request, reference)
 		if err != nil {
 			return responder.CreateMessage(errorMessage(err.Error()))
 		}
@@ -141,6 +148,7 @@ func (router *Router) newAirportMessage(request CommandRequest, airport domain.A
 	if err != nil {
 		return disgocord.MessageCreate{}, errors.New("too many active views; close an older SkyFeed view and try again")
 	}
+	session.Center = airport
 	session.Units = router.effectiveUnits(request.GuildID, request.UserID)
 	session.FeederID = requestFeederID(request)
 	if err := router.sessions.Update(session); err != nil {
@@ -153,35 +161,42 @@ func (router *Router) airportMessage(session Session, airport domain.Airport) di
 	overviewID, _ := CustomID(session.ID, "overview")
 	refreshID, _ := CustomID(session.ID, "refresh")
 	closeID, _ := CustomID(session.ID, "close")
-	weatherStation := ""
-	if feeder, ok := router.feederDescriptor(session.FeederID); ok {
-		weatherStation = feeder.WeatherStationICAO
-	}
+	weatherStation := router.weatherStation(session.FeederID, session.Query)
 	weather := router.lookupWeatherViewAt(session.Query, weatherStation)
 	activity := domain.AirportActivity{}
 	if router.activity != nil {
 		candidate := router.activity.Activity()
 		if scoped, ok := router.activity.(FeederAirportActivityProvider); ok {
-			candidate = scoped.ActivityFor(session.FeederID)
+			scope := session.FeederID
+			if scope == domain.FeederAll && session.Query == router.referenceAirport(domain.FeederLocal).ICAO {
+				scope = domain.FeederLocal
+			}
+			candidate = scoped.ActivityFor(scope)
 		}
 		if strings.EqualFold(candidate.AirportCode, session.Query) {
 			activity = candidate
 		}
 	}
-	message := render.SafeMessage(render.AirportDashboard(airport, weather, activity, session.Action, router.now(), session.Units), false).
-		AddActionRow(
-			disgocord.NewPrimaryButton("Overview", overviewID).WithDisabled(session.Action == ""),
-			disgocord.NewSecondaryButton("Refresh", refreshID),
-			disgocord.NewDangerButton("Close", closeID),
-		)
-	options := []disgocord.StringSelectMenuOption{
-		disgocord.NewStringSelectMenuOption("Weather report", "weather-details").WithDescription("Plain-language conditions and raw METAR/TAF"),
+	message := render.SafeMessage(render.AirportDashboard(airport, weather, activity, session.Action, router.now(), session.Units), false)
+	primary := []disgocord.InteractiveComponent{}
+	if session.Action != "" {
+		primary = append(primary, disgocord.NewPrimaryButton("Overview", overviewID))
+	} else if airport.HasPosition {
+		primary = append(primary, shortcut(session.ID, "open-radar", "Radar", "📡").WithStyle(disgocord.ButtonStylePrimary), shortcut(session.ID, "open-traffic", "Traffic", ""))
 	}
+	primary = append(primary, disgocord.NewSecondaryButton("Refresh", refreshID), disgocord.NewSecondaryButton("Close", closeID))
+	message = message.AddActionRow(primary...)
+	options := []disgocord.StringSelectMenuOption{
+		disgocord.NewStringSelectMenuOption("Weather report", "weather-details").WithEmoji(disgocord.NewComponentEmoji("🌤️")).WithDescription("Plain-language conditions plus raw METAR and TAF"),
+	}
+	placeholder := "Weather report…"
 	if activity.Configured {
-		options = append(options, disgocord.NewStringSelectMenuOption("Arrivals & departures", "activity").WithDescription("Likely movements inferred from local ADS-B"))
+		placeholder = "Weather & activity…"
+		options = append(options, disgocord.NewStringSelectMenuOption("Arrivals & departures", "activity").WithEmoji(disgocord.NewComponentEmoji("🛬")).WithDescription("Likely movements inferred from local ADS-B"))
 	}
 	actionsID, _ := CustomID(session.ID, "airport-actions")
-	return message.AddActionRow(disgocord.NewStringSelectMenu(actionsID, "Explore airport…", options...))
+	message = message.AddActionRow(disgocord.NewStringSelectMenu(actionsID, placeholder, options...))
+	return router.withAirports(message, session, "Switch airports…", router.airportOptions(session))
 }
 
 func (router *Router) lookupWeatherView(code string) render.WeatherView {
@@ -224,32 +239,39 @@ func (router *Router) lookupWeatherViewAt(code, reportingStation string) render.
 	}
 }
 
-func (router *Router) lookupWeather(code string) (metar, taf string) {
-	weather := router.lookupWeatherView(code)
-	return weather.METAR, weather.TAF
-}
-
-func (router *Router) routeEmbed(route domain.Route, aircraft domain.Aircraft) disgocord.Embed {
-	originMETAR, _ := router.lookupWeather(firstNonEmpty(route.Origin.ICAO, route.Origin.IATA))
-	destMETAR, _ := router.lookupWeather(firstNonEmpty(route.Destination.ICAO, route.Destination.IATA))
-	return render.Route(route, aircraft, originMETAR, destMETAR, router.now())
-}
-
-func (router *Router) withRouteWeather(embed disgocord.Embed, route *domain.Route) disgocord.Embed {
-	if route == nil {
-		return embed
-	}
-	if origin := firstNonEmpty(route.Origin.ICAO, route.Origin.IATA); origin != "" {
-		if metar, _ := router.lookupWeather(origin); metar != "" {
-			embed.Fields = append(embed.Fields, disgocord.EmbedField{Name: "Origin METAR", Value: render.Truncate(render.PlainText(metar), 900)})
+func (router *Router) routeMessage(request CommandRequest, route domain.Route, aircraft domain.Aircraft) disgocord.MessageCreate {
+	id := requestFeederID(request)
+	weather := func(a *domain.Airport) render.WeatherView {
+		code := strings.TrimSpace(a.ICAO)
+		if code == "" {
+			code = a.IATA
 		}
-	}
-	if dest := firstNonEmpty(route.Destination.ICAO, route.Destination.IATA); dest != "" {
-		if metar, _ := router.lookupWeather(dest); metar != "" {
-			embed.Fields = append(embed.Fields, disgocord.EmbedField{Name: "Destination METAR", Value: render.Truncate(render.PlainText(metar), 900)})
+		if local := catalogAirport(code); local.HasPosition {
+			if a.Municipality == "" {
+				a.Municipality = local.Municipality
+			}
+			if a.Name == "" {
+				a.Name = local.Name
+			}
+			a.ICAO = local.ICAO
 		}
+		if _, ok := enrichment.NormalizeAirportCode(a.ICAO); !ok || router.weather == nil {
+			return render.WeatherView{}
+		}
+		return router.lookupWeatherViewAt(a.ICAO, router.weatherStation(id, a.ICAO))
 	}
-	return render.BoundEmbed(embed)
+	origin, dest := weather(&route.Origin), weather(&route.Destination)
+	message := render.SafeMessage(render.FlightRoute(route, aircraft, origin, dest, router.effectiveUnits(request.GuildID, request.UserID), router.now()), false)
+	options := airportSelectOptions(route)
+	if len(options) == 0 {
+		return message
+	}
+	session, err := router.sessions.Create(request.UserID, request.GuildID, request.ChannelID, "route", "", aircraft.ICAO, "")
+	if err != nil {
+		return message
+	}
+	session.FeederID = id
+	return router.withAirports(message, session, "Open airport weather…", options).AddActionRow(shortcut(session.ID, "close", "Close", ""))
 }
 
 func (router *Router) handleAirline(request CommandRequest, responder InteractionResponder, snapshot *domain.Snapshot) error {
@@ -346,12 +368,22 @@ func (router *Router) handleEmergency(request CommandRequest, responder Interact
 }
 
 func (router *Router) handleTraffic(request CommandRequest, responder InteractionResponder, snapshot *domain.Snapshot) error {
-	airport := strings.ToUpper(strings.TrimSpace(router.privacy.PublicAirportCode))
-	if airport == "" {
-		return responder.CreateMessage(errorMessage("No public airport center is configured for traffic views."))
+	reference, problem := router.chooseAirport(request.Strings["airport"], requestFeederID(request))
+	if problem != "" {
+		if strings.TrimSpace(request.Strings["airport"]) == "" {
+			return router.missingAirport(request, responder)
+		}
+		return responder.CreateMessage(errorMessage(problem))
 	}
-	radius := request.Floats["radius-nm"]
-	if radius <= 0 {
+	airport := reference.ICAO
+	if !reference.HasPosition {
+		return responder.CreateMessage(errorMessage(airportUnavailable(airport)))
+	}
+	radius, provided := request.Floats["radius-nm"]
+	if provided && (math.IsNaN(radius) || radius < 1 || radius > 250) {
+		return responder.CreateMessage(errorMessage("Choose a radius between 1 and 250 nautical miles."))
+	}
+	if !provided {
 		if router.privacy.RadiusNM > 0 {
 			radius = float64(router.privacy.RadiusNM)
 		} else {
@@ -364,6 +396,8 @@ func (router *Router) handleTraffic(request CommandRequest, responder Interactio
 	}
 	session.PageSize = boundedInt(request.Ints["limit"], 1, 25, render.DefaultPageSize)
 	session.RadiusNM = radius
+	session.TrafficFilter = request.Strings["filter"]
+	session.Center = reference
 	session.Units = router.effectiveUnits(request.GuildID, request.UserID)
 	session.FeederID = requestFeederID(request)
 	if err := router.sessions.Update(session); err != nil {
@@ -402,7 +436,7 @@ func (router *Router) handleRouteTop(request CommandRequest, responder Interacti
 	period := normalizedRouteRankingPeriod(request.Strings["period"])
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	rows, err := router.repository.TopRouteRankingsForScope(ctx, request.GuildID, requestFeederID(request), metric, period, limit, router.domesticCountryISO)
+	rows, err := router.repository.TopRouteRankingsForScope(ctx, request.GuildID, requestFeederID(request), metric, period, limit, router.domesticCountry())
 	if err != nil {
 		return router.respondError(responder, err.Error())
 	}
@@ -414,48 +448,54 @@ func (router *Router) respondError(responder InteractionResponder, description s
 }
 
 func (router *Router) handlePrivacy(request CommandRequest, responder InteractionResponder) error {
-	return responder.CreateMessage(render.SafeMessage(render.PrivacyWithUnits(router.privacy, router.effectiveUnits(request.GuildID, request.UserID)), true))
+	return responder.CreateMessage(render.SafeMessage(render.PrivacyWithUnits(router.publicDisclosure(), router.effectiveUnits(request.GuildID, request.UserID)), true))
 }
 
 func (router *Router) squawkMessage(session Session, snapshot *domain.Snapshot) (disgocord.MessageCreate, error) {
 	aircraft := squawkAircraft(snapshot, session.Query)
 	sortAircraft(aircraft, "distance")
-	return router.pagedAircraftMessage(session, render.SquawkWithUnits(aircraft, session.Query, session.Page, session.PageSize, router.now(), session.Units), len(aircraft))
+	return router.pagedAircraftMessage(session, render.SquawkWithUnits(aircraft, session.Query, session.Page, session.PageSize, router.now(), session.Units), aircraft)
 }
 
 func (router *Router) emergencyMessage(session Session, snapshot *domain.Snapshot) (disgocord.MessageCreate, error) {
-	aircraft := emergencyAircraft(snapshot)
-	sortAircraft(aircraft, session.Sort)
-	return router.pagedAircraftMessage(session, render.EmergencyWithUnits(aircraft, session.Page, session.PageSize, router.now(), session.Units), len(aircraft))
+	now := router.now()
+	window, live := snapshot.LiveObservationWindow(now)
+	var aircraft []domain.Aircraft
+	if live {
+		aircraft = slices.DeleteFunc(emergencyAircraft(snapshot), func(a domain.Aircraft) bool { return a.Seen > window })
+		sortAircraft(aircraft, session.Sort)
+	}
+	card := render.EmergencyWithUnits(aircraft, session.Page, session.PageSize, now, session.Units)
+	if !live {
+		card.Color = render.Muted
+		card.Description = "No fresh receiver data. Emergency status is unavailable."
+	}
+	return router.pagedAircraftMessage(session, card, aircraft)
 }
 
 func (router *Router) trafficMessage(session Session, snapshot *domain.Snapshot) (disgocord.MessageCreate, error) {
-	aircraft := trafficAircraft(snapshot, session.RadiusNM)
-	sortAircraft(aircraft, "distance")
-	return router.pagedAircraftMessage(session, render.TrafficWithUnits(aircraft, session.Query, session.RadiusNM, session.Page, session.PageSize, router.now(), session.Units), len(aircraft))
+	now := router.now()
+	aircraft, available := radarAircraft(snapshot, session.Center, session.RadiusNM, now)
+	aircraft, filter := trafficFilter(session, aircraft)
+	card := render.TrafficWithUnits(aircraft, session.Query, session.RadiusNM, session.Page, session.PageSize, now, session.Units)
+	if !available {
+		card.Color = render.Muted
+		card.Description = "Waiting for fresh aircraft positions. Try **Refresh** shortly."
+	} else if len(aircraft) == 0 && session.TrafficFilter != "" && session.TrafficFilter != "all" {
+		card.Description = "No flights match this filter. Choose **All aircraft** to see the full list."
+	}
+	message, err := router.pagedAircraftMessage(session, card, aircraft)
+	if err == nil && filter != nil {
+		message = message.AddActionRow(*filter)
+	}
+	return message, err
 }
 
-func (router *Router) pagedAircraftMessage(session Session, embed disgocord.Embed, total int) (disgocord.MessageCreate, error) {
-	maxPage := max(0, (total-1)/session.PageSize)
-	if session.Page > maxPage {
-		session.Page = maxPage
-		_ = router.sessions.Update(session)
-	}
-	previousID, err := CustomID(session.ID, "previous")
-	if err != nil {
-		return disgocord.MessageCreate{}, err
-	}
-	nextID, _ := CustomID(session.ID, "next")
-	refreshID, _ := CustomID(session.ID, "refresh")
-	closeID, _ := CustomID(session.ID, "close")
-	message := render.SafeMessage(embed, false)
-	message = message.AddActionRow(
-		disgocord.NewSecondaryButton("Previous", previousID).WithDisabled(session.Page == 0),
-		disgocord.NewPrimaryButton("Refresh", refreshID),
-		disgocord.NewSecondaryButton("Next", nextID).WithDisabled(session.Page >= maxPage),
-		disgocord.NewDangerButton("Close", closeID),
-	)
-	return message, nil
+func (router *Router) pagedAircraftMessage(session Session, embed disgocord.Embed, aircraft []domain.Aircraft) (disgocord.MessageCreate, error) {
+	_, _, page, maxPage := render.PageBounds(len(aircraft), session.Page, session.PageSize)
+	session.Page = page
+	message := router.pagedControls(render.SafeMessage(embed, false), session, maxPage)
+	return router.withFlightChoices(message, session, aircraft)
 }
 
 func squawkAircraft(snapshot *domain.Snapshot, code string) []domain.Aircraft {
@@ -484,7 +524,7 @@ func emergencyAircraft(snapshot *domain.Snapshot) []domain.Aircraft {
 	return result
 }
 
-func trafficAircraft(snapshot *domain.Snapshot, radiusNM float64) []domain.Aircraft {
+func trafficAircraft(snapshot *domain.Snapshot, center domain.Airport, radiusNM float64) []domain.Aircraft {
 	if snapshot == nil {
 		return []domain.Aircraft{}
 	}
@@ -493,7 +533,12 @@ func trafficAircraft(snapshot *domain.Snapshot, radiusNM float64) []domain.Aircr
 	}
 	result := make([]domain.Aircraft, 0)
 	for _, aircraft := range snapshot.Aircraft {
-		if aircraft.HasDistance && aircraft.DistanceNM <= radiusNM {
+		if !center.HasPosition || !aircraft.HasPosition {
+			continue
+		}
+		aircraft.DistanceNM, aircraft.BearingDegrees = state.DistanceBearing(center.Latitude, center.Longitude, aircraft.Latitude, aircraft.Longitude)
+		aircraft.HasDistance = true
+		if aircraft.DistanceNM <= radiusNM {
 			result = append(result, aircraft)
 		}
 	}

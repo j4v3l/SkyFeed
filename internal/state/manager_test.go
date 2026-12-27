@@ -24,7 +24,7 @@ func TestFeederManagerDeduplicatesByFreshestObservation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	manager.Publish("north", feederSnapshot("north", now, []domain.Aircraft{{ICAO: "ABC123", Callsign: "OLD", Seen: 5 * time.Second}, {ICAO: "DEF456"}}))
+	manager.Publish("north", feederSnapshot("north", now, []domain.Aircraft{{ICAO: "ABC123", Callsign: "OLD", Seen: 5 * time.Second}, {ICAO: "DEF456", HasPosition: true, Seen: time.Second, SeenPosition: 3 * time.Second}}))
 	manager.Publish("south", feederSnapshot("south", now.Add(time.Second), []domain.Aircraft{{ICAO: "ABC123", Callsign: "NEW", HasPosition: true}, {ICAO: "FED321"}}))
 	aggregate := manager.Rebuild()
 	if len(aggregate.Aircraft) != 3 || aggregate.FeederID != domain.FeederAll || len(aggregate.Feeders) != 2 {
@@ -33,6 +33,12 @@ func TestFeederManagerDeduplicatesByFreshestObservation(t *testing.T) {
 	aircraft, ok := aggregate.LookupICAO("ABC123")
 	if !ok || aircraft.Callsign != "NEW" || len(aircraft.SeenBy) != 2 || aircraft.SeenBy[0] != "north" || aircraft.SeenBy[1] != "south" {
 		t.Fatalf("deduplicated aircraft = %+v, %t", aircraft, ok)
+	}
+	if older, ok := aggregate.LookupICAO("DEF456"); !ok || older.Seen != 2*time.Second || older.SeenPosition != 4*time.Second {
+		t.Fatalf("wrong age of the older sample in the aggregate: %+v", older)
+	}
+	if north, _ := manager.Feeder("north"); north.Aircraft[1].Seen != time.Second || north.Aircraft[1].SeenPosition != 3*time.Second {
+		t.Fatal("mutated source ages")
 	}
 	if original, _ := manager.Feeder("south"); original.Aircraft[0].SeenBy != nil {
 		t.Fatalf("source snapshot mutated: %+v", original.Aircraft[0])
@@ -248,5 +254,42 @@ func TestFeederAdministrationDuringPublication(t *testing.T) {
 	}
 	if _, ok := manager.Feeder(desc.ID); ok || len(manager.Rebuild().Aircraft) != 0 {
 		t.Fatal("re-enabling restored pre-disable aircraft")
+	}
+}
+
+func TestNewObservationCannotReviveExpiredEmergency(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	manager := NewFeederManager(time.Second)
+	for _, id := range []domain.FeederID{"east", "west"} {
+		if err := manager.Register(domain.FeederDescriptor{ID: id, DisplayName: string(id), Enabled: true, SourceKind: domain.FeederSourceAgent}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager.Publish("west", feederSnapshot("west", now, []domain.Aircraft{{ICAO: "ABC123", Squawk: "1200"}}))
+	for _, tc := range []struct {
+		delay  time.Duration
+		active bool
+	}{
+		{domain.LiveObservationMaxAge - time.Second, true},
+		{domain.LiveObservationMaxAge, false},
+	} {
+		manager.Publish("east", feederSnapshot("east", now.Add(-tc.delay), []domain.Aircraft{{ICAO: "ABC123", Squawk: "7700", Seen: time.Second}}))
+		a, ok := manager.Rebuild().LookupICAO("ABC123")
+		if !ok || domain.EmergencyActive(a) != tc.active {
+			t.Fatalf("after %v: %s", tc.delay, a.Squawk)
+		}
+	}
+}
+
+func TestOfflineLocalReceiverDoesNotLookPartiallyLive(t *testing.T) {
+	manager := NewFeederManager(time.Second)
+	if err := manager.Register(domain.FeederDescriptor{ID: domain.FeederLocal, DisplayName: "Home", Enabled: true, SourceKind: domain.FeederSourceLocal}); err != nil {
+		t.Fatal(err)
+	}
+	sample := feederSnapshot(domain.FeederLocal, time.Now(), nil)
+	sample.Health.Aircraft.Status = domain.HealthOffline
+	manager.Publish(domain.FeederLocal, sample)
+	if manager.Rebuild().Health.Aircraft.Status != domain.HealthOffline {
+		t.Fatal("offline traffic appeared usable")
 	}
 }

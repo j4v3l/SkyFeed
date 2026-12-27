@@ -39,7 +39,7 @@ Add the flake input and import the module:
 
 ```nix
 {
-  inputs.skyfeed.url = "github:j4v3l/SkyFeed";
+  inputs.skyfeed.url = "github:j4v3l/SkyFeed/v0.2.0";
 
   # configuration.nix
   imports = [ inputs.skyfeed.nixosModules.default ];
@@ -113,9 +113,34 @@ On boot the unit runs `skyfeed migrate` and `skyfeed config check` (both configu
 | `agentIngress.address` / `port` | `127.0.0.1` / `9091` | Loopback central ingress bind |
 | `agentIngress.publicURL` | `null` | Required private-mesh or HTTPS reverse-proxy URL when enabled |
 | `agentIngress.openFirewall` | `false` | Open the ingress port; normally leave disabled |
+| `autoAirport` | `false` | Select the nearest public airport from the local readsb receiver. Clears fixed center coordinates. Use a fixed public center for external fallback. |
+| `administration.enable` | `false` | Enable the private Linux socket at `/run/skyfeed-admin/control.sock` |
+| `administration.stationName` | `ADSB-NIX` | Public label for private Discord confirmations |
+| `administration.peerUser` | `adsb-dashboard` | Unprivileged service account checked on every socket connection |
+| `administration.writeSections` | `[ ]` | Optional section grants for a pilot. Empty permits inspection only. |
+| `roleOwnership.mode` | `"pinned"` | Retain startup role IDs. Use `"skyfeed"` only for a reviewed handoff. |
+| `roleOwnership.backupFile` | `null` | Private standalone backup for the role handoff |
+| `assistant.enable` | `false` | Enable the local ADSB-NIX assistant commands and direct mentions |
+| `assistant.port` / `assistant.tokenFile` | `11435` / `null` | Local HTTP port and separate host credential |
 | `migrateOnStart` | `true` | Run embedded migrations before start |
 | `configCheckOnStart` | `true` | Fail fast on invalid env |
 | `openFirewall` | `false` | Open the configured health port |
+
+### ADSB-NIX integration
+
+Follow the [inspection, pilot and recovery instructions](administration.md)
+**before the first upgrade**. Set the administration options on both the
+bot and dashboard. No public management port or database mount is needed.
+The module loads the reviewed administration policy after the environment
+file. Host changes go through the normal NixOS trial and confirmation flow.
+An ordinary rebuild preserves the bot's SQLite settings.
+
+A compatible station can also enable `services.skyfeed.assistant` through
+its assistant integration. Use a local service and a separate credential
+file outside the Nix store. The native bridge registers `/ask`, private
+`/diagnose` and direct bot mentions only when configured. Older station
+packages can still use their release-specific patch. Do not apply the patch
+to a version with native support.
 
 ### Community feeder agent
 
@@ -143,13 +168,16 @@ NixOS uses `/etc/skyfeed/skyfeed.env` instead of the repo-root `.env` used by Do
 | `SKYFEED_DISCORD_APPLICATION_ID` | same | same | Required |
 | `SKYFEED_DISCORD_GUILD_ID` | same | same | Development guild |
 | `SKYFEED_DISCORD_GLOBAL_COMMANDS` | same | same | Default `false` |
-| `SKYFEED_DISCORD_*_ROLE_ID` | same | same | Optional access-tier bindings |
+| `SKYFEED_DISCORD_*_ROLE_ID` | same | same | Nonzero values pin the tier on startup |
+| `SKYFEED_ADMIN_SOCKET` / `PEER` / `STATION` / `WRITES` / `SECTIONS` | off by default | module policy | Private administration. Keep the socket local to the designated service account. |
+| `SKYFEED_ROLE_MODE` / `SKYFEED_ROLE_BACKUP` | pinned by default | module policy | See the role handoff instructions |
+| `SKYFEED_ASSISTANT_URL` / `SKYFEED_ASSISTANT_TOKEN_FILE` | disabled | module or host environment | Local assistant service and credential |
 | `SKYFEED_ADSB_BASE_URL` | same | same | LAN receiver URL ending in `/data` |
 | `SKYFEED_AIRCRAFT_POLL` | same | same | Default `1s` |
 | `SKYFEED_METADATA_POLL` | same | same | Default `30s` |
 | `SKYFEED_AIRCRAFT_PROVIDER_ORDER` | same | same | e.g. `readsb,airplanes-live` |
-| `SKYFEED_PUBLIC_CENTER_*` | same | same | Public airport reference for fallback |
-| `SKYFEED_DOMESTIC_COUNTRY_ISO` | same | same | Default derived from airport prefix |
+| `SKYFEED_PUBLIC_CENTER_*` | same | same | On dev use `SKYFEED_PUBLIC_CENTER_AIRPORT_CODE=auto` and omit latitude and longitude for local readsb. External fallback requires a fixed public center. |
+| `SKYFEED_DOMESTIC_COUNTRY_ISO` | same | same | Optional country override. Automatic mode follows the selected airport country |
 | `SKYFEED_AIRPLANES_LIVE_*` | same | same | Radius, timeout, poll |
 | `SKYFEED_DATABASE_PATH` | `/var/lib/skyfeed/skyfeed.db` | `/var/lib/skyfeed/skyfeed.db` | Module sets default if omitted |
 | `SKYFEED_ADSBDB_*` | same | same | Opt-in enrichment |

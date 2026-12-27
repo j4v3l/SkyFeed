@@ -41,3 +41,11 @@ func BenchmarkSelectLiveLeaders100000(b *testing.B) {
 		}
 	}
 }
+
+func TestRecentlyPublishedStaleSampleIsNotALeader(t *testing.T) {
+	now := time.Now()
+	snapshot := &domain.Snapshot{FetchedAt: now.Add(-time.Minute), PublishedAt: now, Aircraft: []domain.Aircraft{{ICAO: "ABC123", HasAltitude: true, AltitudeFeet: 20000}}}
+	if got := SelectLiveLeaders(snapshot, now); got.Eligible != 0 {
+		t.Fatal("a republished stale sample became a leader")
+	}
+}

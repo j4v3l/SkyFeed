@@ -7,6 +7,7 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/j4v3l/SkyFeed/internal/domain"
+	"github.com/j4v3l/SkyFeed/internal/health"
 	"github.com/j4v3l/SkyFeed/internal/storage"
 )
 
@@ -24,6 +25,7 @@ type SystemAuditData struct {
 	Live                  bool
 	Ready                 bool
 	Components            []AuditComponent
+	Discord               health.DiscordStatus
 	AircraftCount         int
 	ActiveProvider        string
 	SnapshotAge           time.Duration
@@ -34,6 +36,7 @@ type SystemAuditData struct {
 	Channels              []string
 	Roles                 []string
 	WatchRules            int
+	EnabledWatches        int
 	AlertConfigs          int
 	ReportSchedules       int
 	Report24h             storage.ReportSummary
@@ -73,6 +76,7 @@ func SystemAudit(data SystemAuditData) discord.Embed {
 		section("📡 Live traffic", fmt.Sprintf("%d aircraft • Provider `%s` • Age %s\n%.1f msg/s • Maximum range %s",
 			data.AircraftCount, PlainText(valueOr(data.ActiveProvider, "unknown")), conciseDuration(data.SnapshotAge), data.MessageRate, distance(data.MaxRangeNM, data.Units))),
 		section("🩺 Components", formatAuditComponents(data.Components)),
+		section("Discord delivery", formatDiscordDelivery(data.Discord, now)),
 		section("🔔 Server operations", formatGuildOps(data)),
 		section("🔗 Discord bindings", formatBindings(data)),
 		section("📈 Last 24 hours", formatReportWindow(data)),
@@ -143,6 +147,17 @@ func formatAuditComponents(components []AuditComponent) string {
 	return strings.Join(lines, "\n")
 }
 
+func formatDiscordDelivery(status health.DiscordStatus, now time.Time) string {
+	age := func(at *time.Time) string {
+		if at == nil {
+			return "none yet"
+		}
+		return conciseDuration(max(now.Sub(*at), 0)) + " ago"
+	}
+	a := status.Alerts
+	return fmt.Sprintf("Gateway %s · heartbeat %s\n%d queued · %d dropped\nAlerts since startup · %d delivered · %d suppressed · %d failed\nLast alert delivery %s", valueOr(status.Gateway, "unknown"), age(status.LastHeartbeatAt), status.QueueDepth, status.Dropped, a.Delivered, a.Suppressed, a.Failed, age(a.LastDeliveryAt))
+}
+
 func formatGuildOps(data SystemAuditData) string {
 	paused := "active"
 	if data.AlertsPaused {
@@ -156,8 +171,12 @@ func formatGuildOps(data SystemAuditData) string {
 	if data.MessageDeleteGaps > 0 {
 		deleteAccess += fmt.Sprintf(" · %d permission gaps", data.MessageDeleteGaps)
 	}
-	return fmt.Sprintf("alerts %s · muted squawks `%s`\nwatch %d · alert configs %d · report schedules %d\ninteresting seen %d · pending mod logs %d · plane-alert %d\n%s",
-		paused, PlainText(muted), data.WatchRules, data.AlertConfigs, data.ReportSchedules, data.InterestingSeen, data.PendingModerationLogs, data.PlaneAlertRecords, deleteAccess)
+	capacity := fmt.Sprintf("%d/%d enabled", data.EnabledWatches, storage.MaxEnabledWatches)
+	if extra := data.EnabledWatches - storage.MaxEnabledWatches; extra > 0 {
+		capacity += fmt.Sprintf(" · %d over capacity, only the first %d enabled IDs are evaluated", extra, storage.MaxEnabledWatches)
+	}
+	return fmt.Sprintf("alerts %s · muted squawks `%s`\nwatch %d (%s) · alert configs %d · report schedules %d\ninteresting seen %d · pending mod logs %d · plane-alert %d\n%s",
+		paused, PlainText(muted), data.WatchRules, capacity, data.AlertConfigs, data.ReportSchedules, data.InterestingSeen, data.PendingModerationLogs, data.PlaneAlertRecords, deleteAccess)
 }
 
 func formatBindings(data SystemAuditData) string {

@@ -58,13 +58,23 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	} else {
 		healthState.SetComponent("discord", "starting", "Gateway connection not ready")
 	}
-	setReadiness := func() { healthState.SetReady(sourceKnown.Load() && discordReady.Load() && databaseReady.Load()) }
+	var readinessMu sync.Mutex
+	setReadiness := func() {
+		readinessMu.Lock()
+		defer readinessMu.Unlock()
+		healthState.SetReady(sourceKnown.Load() && discordReady.Load() && databaseReady.Load())
+	}
 
 	var repository *sqlite.Store
+	var ownership storage.RoleOwnership
 	var persistence *storage.Writer
 	var ruleEngine *rules.Engine
 	if cfg.DatabasePath != "" {
 		var err error
+		ownership, err = roleOwnership(ctx, cfg)
+		if err != nil {
+			return err
+		}
 		repository, err = sqlite.Open(ctx, cfg.DatabasePath)
 		if err != nil {
 			return err
@@ -76,7 +86,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			if err := repository.EnsureGuild(ctx, cfg.Discord.GuildID); err != nil {
 				return err
 			}
-			bootstrapRoleBindings(ctx, repository, cfg.Discord, logger)
+			if err := bootstrapRoleBindings(ctx, repository, cfg.Discord.GuildID, ownership); err != nil {
+				return err
+			}
 		}
 		persistence = storage.NewWriter(repository, 1_024, 64, 250*time.Millisecond)
 		persistence.SetObserver(func(writeErr error) {
@@ -91,7 +103,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 			setReadiness()
 		})
-		storedRules, err := repository.AllWatchRules(ctx, cfg.Discord.GuildID, 500)
+		storedRules, err := repository.EnabledWatchRules(ctx, cfg.Discord.GuildID)
 		if err != nil {
 			return err
 		}
@@ -316,10 +328,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 		}
 	})
-	engine := state.NewEngine(localPublisher(feederManager, metrics, healthState, func(initialized bool) {
+	publish := localPublisher(feederManager, metrics, healthState, func(initialized bool) {
 		sourceKnown.Store(initialized)
 		setReadiness()
-	}))
+	})
+	if cfg.AirplanesLive.AutoAirport {
+		feederManager.SetLocalAirport(domain.Airport{})
+		publish = withAutomaticAirport(publish, feederManager, movementRegistry, healthState, privacyDisclosure(cfg))
+	}
+	engine := state.NewEngine(publish)
 	feederManager.SetAggregateObserver(func(snapshot *domain.Snapshot) {
 		trackStore.Observe(snapshot)
 		if snapshot == nil || snapshot.FetchedAt.IsZero() {
@@ -395,6 +412,14 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	router.SetTracks(trackStore)
 	router.SetAirportActivity(movementRegistry)
 	router.SetFeederChanged(func(descriptor domain.FeederDescriptor) {
+		if cfg.AirplanesLive.AutoAirport && descriptor.ID == domain.FeederLocal {
+			for _, current := range feederManager.ListFeeders() {
+				if current.ID == domain.FeederLocal {
+					descriptor = current.FeederDescriptor
+					break
+				}
+			}
+		}
 		movementRegistry.Register(descriptor.ID, movementConfigForFeeder(descriptor))
 	})
 	router.SetPrivacyDisclosure(privacyDisclosure(cfg))
@@ -518,7 +543,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 					return nil
 				case <-ruleReload:
 					reloadContext, cancel := context.WithTimeout(serviceContext, 2*time.Second)
-					storedRules, err := repository.AllWatchRules(reloadContext, cfg.Discord.GuildID, 500)
+					storedRules, err := repository.EnabledWatchRules(reloadContext, cfg.Discord.GuildID)
 					cancel()
 					if err != nil {
 						logger.Error("watch rule reload failed", "component", "rules", "event", "reload_failure", "error", err)
@@ -561,8 +586,12 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		services = append(services, planeAlertIndex.Run)
 	}
 	if cfg.Discord.ApplicationID != 0 {
+		var administration *skydiscord.Administration
 		gateway := skydiscord.NewGatewayService(cfg.Discord, router, logger, func(ready bool) {
 			discordReady.Store(ready)
+			if !ready && administration != nil {
+				administration.Disconnect()
+			}
 			if ready {
 				healthState.SetComponent("discord", "healthy", "Gateway ready")
 			} else {
@@ -570,18 +599,41 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 			setReadiness()
 		})
+		healthState.SetDiscordStatusProvider(func() health.DiscordStatus {
+			status := gateway.Status()
+			urgent, normal := alertQueue.Depth()
+			status.QueueDepth += urgent + normal
+			status.Dropped += alertQueue.Dropped()
+			return status
+		})
 		gateway.SetRepository(repository)
 		gateway.SetDashboardInterval(cfg.DashboardInterval)
 		gateway.SetFlightLeadersInterval(cfg.FlightLeadersInterval)
 		gateway.SetAdminDigestInterval(cfg.AdminDigestInterval)
 		gateway.SetInteractionObserver(metrics.ObserveInteraction)
 		gateway.SetInteractionHandlerObserver(metrics.ObserveInteractionHandler)
-		router.SetTestSender(gateway.SubmitDestinationTest)
+
 		router.SetModeration(gateway)
 		router.SetMessageDeletion(gateway)
 		router.SetGuildMemberProvider(gateway)
 		router.SetHealth(healthState)
 		if repository != nil {
+			administration = skydiscord.NewAdministration(router, repository, gateway, skydiscord.AdministrationOptions{
+				GuildID: cfg.Discord.GuildID, Station: cfg.Administration.Station, Enabled: cfg.Administration.Socket != "", Writes: cfg.Administration.WriteSections,
+				Roles: ownership, Logger: logger,
+				Ready: func() bool { return discordReady.Load() && databaseReady.Load() },
+				StationReady: func() bool {
+					status := gateway.Status()
+					if !sourceKnown.Load() || status.Gateway != "connected" || status.LastHeartbeatAt == nil {
+						return false
+					}
+					age := time.Since(*status.LastHeartbeatAt)
+					return age >= 0 && age < 2*time.Minute
+				},
+			})
+			if cfg.Administration.Socket != "" {
+				services = append(services, func(ctx context.Context) error { return serveControl(ctx, cfg.Administration, administration.Handle) })
+			}
 			router.SetDashboardReset(func(resetContext context.Context) error {
 				if err := repository.DeleteMessageBinding(resetContext, cfg.Discord.GuildID, "dashboard"); err != nil {
 					return err
@@ -659,7 +711,7 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 	attribution := []privacy.Attribution{}
 	publicAirportCode := cfg.AirplanesLive.PublicAirportCode
 	radiusNM := 0
-	if publicAirportCode != "" {
+	if publicAirportCode != "" || cfg.AirplanesLive.AutoAirport {
 		radiusNM = cfg.AirplanesLive.RadiusNM
 	}
 	if airplanesLiveConfigured(cfg) {
@@ -714,13 +766,15 @@ func privacyDisclosure(cfg config.Config) privacy.Disclosure {
 			privacy.Retention{Category: "interesting aircraft sightings", Period: "SQLite, one row per ICAO per guild"},
 		)
 	}
-	return privacy.NewDisclosure(
+	disclosure := privacy.NewDisclosure(
 		providers,
 		publicAirportCode,
 		radiusNM,
 		retention,
 		attribution,
 	)
+	disclosure.AutomaticAirport = cfg.AirplanesLive.AutoAirport
+	return disclosure
 }
 
 func airplanesLiveConfigured(cfg config.Config) bool {
