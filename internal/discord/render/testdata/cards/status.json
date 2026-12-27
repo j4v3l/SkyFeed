@@ -2,29 +2,29 @@
   "title": "SkyFeed • Status",
   "description": "🟢 **HEALTHY**\nLive state updated \u003ct:1699999998:R\u003e.",
   "timestamp": "2023-11-14T22:13:20Z",
-  "color": 3526783,
+  "color": 2148772,
   "footer": {
-    "text": "live readsb • snapshot age 2s"
+    "text": "readsb • Snapshot 2s old"
   },
   "fields": [
     {
       "name": "📡 Live traffic",
-      "value": "1 aircraft · Unavailable\nMax range Unavailable",
+      "value": "1 aircraft",
       "inline": false
     },
     {
-      "name": "🛰️ Data source",
-      "value": "`readsb` · Never",
+      "name": "Data source",
+      "value": "readsb",
       "inline": false
     },
     {
-      "name": "🩺 Source health",
-      "value": "**Aircraft** 🟢 HEALTHY\n**Receiver** ⚪ \n**Statistics** ⚪",
+      "name": "Signal health",
+      "value": "**Aircraft** 🟢 healthy\n**Receiver** ⚪ waiting\n**Statistics** ⚪ waiting",
       "inline": false
     },
     {
-      "name": "🤖 SkyFeed",
-      "value": "Up 1h0m0s · Enrichment Enabled • presentation-only cache",
+      "name": "Service",
+      "value": "Online for 1h · Metadata lookup on",
       "inline": false
     }
   ]

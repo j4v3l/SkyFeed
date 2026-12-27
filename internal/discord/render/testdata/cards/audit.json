@@ -2,7 +2,7 @@
   "title": "SkyFeed • System audit",
   "description": "🟢 **HEALTHY**\nLive `true` • Ready `true` • Up \u003c1s",
   "timestamp": "2023-11-14T22:13:20Z",
-  "color": 3526783,
+  "color": 2148772,
   "footer": {
     "text": "Admin-only · no coordinates or secrets included"
   },
@@ -18,8 +18,13 @@
       "inline": false
     },
     {
+      "name": "Discord delivery",
+      "value": "Gateway unknown · heartbeat none yet\n0 queued · 0 dropped\nAlerts since startup · 0 delivered · 0 suppressed · 0 failed\nLast alert delivery none yet",
+      "inline": false
+    },
+    {
       "name": "🔔 Server operations",
-      "value": "alerts active · muted squawks `none`\nwatch 0 · alert configs 0 · report schedules 0\ninteresting seen 0 · pending mod logs 0 · plane-alert 0\nmessage delete 0/0 channels",
+      "value": "alerts active · muted squawks `none`\nwatch 0 (0/500 enabled) · alert configs 0 · report schedules 0\ninteresting seen 0 · pending mod logs 0 · plane-alert 0\nmessage delete 0/0 channels",
       "inline": false
     },
     {

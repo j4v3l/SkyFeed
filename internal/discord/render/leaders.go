@@ -15,6 +15,9 @@ func FlightLeaders(snapshot *domain.Snapshot, leaders report.LiveLeaders, units 
 		return BoundEmbed(base("Live flight leaders", Muted, now).WithDescription("⚪ **WAITING**\nNo aircraft snapshot is available yet."))
 	}
 	status := snapshot.Health.Aircraft.Status
+	if (status == domain.HealthHealthy || status == domain.HealthDegraded) && !snapshot.FetchedAt.IsZero() && now.Sub(snapshot.FetchedAt) > domain.LiveObservationMaxAge {
+		status = domain.HealthStale
+	}
 	color := Radar
 	if status == domain.HealthOffline {
 		color = EmergencyColor
@@ -23,16 +26,46 @@ func FlightLeaders(snapshot *domain.Snapshot, leaders report.LiveLeaders, units 
 	} else if status == domain.HealthUnknown || status == domain.HealthDisabled {
 		color = Muted
 	}
-	description := fmt.Sprintf("%s **%s**\nFresh airborne leaders across all approved feeders.", badge(status), strings.ToUpper(string(status)))
+	description := fmt.Sprintf("%s **%s**  ·  %d airborne aircraft", badge(status), strings.ToUpper(string(status)), leaders.Eligible)
 	if leaders.Eligible == 0 {
 		description += "\nNo aircraft currently meet the 15-second freshness window."
+	} else {
+		description += "\nBased on signals received in the last 15 seconds."
 	}
 	embed := base("Live flight leaders", color, snapshot.PublishedAt).WithDescription(description)
-	embed.Fields = []discord.EmbedField{
-		leaderSection("🚀 Fastest aircraft", leaders.Fastest, "speed", units),
-		leaderSection("🪶 Slowest aircraft", leaders.Slowest, "speed", units),
-		leaderSection("⬆️ Highest aircraft", leaders.Highest, "altitude", units),
-		leaderSection("⬇️ Lowest aircraft", leaders.Lowest, "altitude", units),
+	type record struct {
+		leader report.AircraftLeader
+		titles []string
+	}
+	records := []record{}
+	for _, metric := range []struct {
+		title  string
+		leader report.AircraftLeader
+	}{
+		{"Fastest", leaders.Fastest}, {"Highest", leaders.Highest}, {"Slowest", leaders.Slowest}, {"Lowest", leaders.Lowest},
+	} {
+		if !metric.leader.Found {
+			continue
+		}
+		index := -1
+		for i, r := range records {
+			if r.leader.Aircraft.ICAO == metric.leader.Aircraft.ICAO {
+				index = i
+				break
+			}
+		}
+		if index == -1 {
+			index = len(records)
+			records = append(records, record{leader: metric.leader})
+		}
+		records[index].titles = append(records[index].titles, metric.title)
+	}
+	for _, r := range records {
+		name := strings.Join(r.titles, "  ·  ")
+		if leaders.Eligible == 1 {
+			name = "In the air"
+		}
+		embed.Fields = append(embed.Fields, leaderSection(name, r.leader, units))
 	}
 	embed.Footer = &discord.EmbedFooter{Text: flightLeaderFooter(snapshot, leaders)}
 	return BoundEmbed(embed)
@@ -69,29 +102,15 @@ func flightLeaderFooter(snapshot *domain.Snapshot, leaders report.LiveLeaders) s
 	return strings.Join(parts, " • ")
 }
 
-func leaderSection(title string, leader report.AircraftLeader, metric string, units domain.UnitSystem) discord.EmbedField {
-	if !leader.Found {
-		return section(title, "No fresh airborne aircraft with this measurement.")
+func leaderSection(title string, leader report.AircraftLeader, units domain.UnitSystem) discord.EmbedField {
+	a := leader.Aircraft
+	id := firstNonEmpty(a.Callsign, a.Registration, a.ICAO)
+	text := "**" + PlainText(id) + "**"
+	if id != a.ICAO {
+		text += "  ·  " + InlineCode(a.ICAO)
 	}
-	aircraft := leader.Aircraft
-	identity := firstNonEmpty(aircraft.Callsign, aircraft.Registration, aircraft.ICAO)
-	value := groundSpeedWithUnits(aircraft, units)
-	context := "Altitude " + altitudeWithUnits(aircraft, units)
-	if metric == "altitude" {
-		value = altitudeWithUnits(aircraft, units)
-		context = "Speed " + groundSpeedWithUnits(aircraft, units)
+	if len(a.SeenBy) > 1 {
+		text += fmt.Sprintf("  ·  %d feeders", len(a.SeenBy))
 	}
-	seenBy := "One feeder"
-	if len(aircraft.SeenBy) > 1 {
-		seenBy = fmt.Sprintf("%d feeders", len(aircraft.SeenBy))
-	}
-	metricTitle := "Speed"
-	if metric == "altitude" {
-		metricTitle = "Altitude"
-	}
-	return section(title, Rows(
-		FactRow{Primary: "**" + PlainText(identity) + "**", Secondary: "`" + PlainText(aircraft.ICAO) + "`"},
-		FactRow{Primary: Labeled(metricTitle, value), Secondary: context},
-		FactRow{Primary: seenBy, Secondary: fmt.Sprintf("Observed %.1fs ago", leader.Age.Seconds())},
-	))
+	return section(title, text+"\n"+flightFacts(a, units))
 }

@@ -2,14 +2,14 @@
   "title": "SkyFeed • Community feeders",
   "description": "Approved community coverage only. Account, network, and receiver details stay hidden.\nShowing 1–1 of 1 feeders\nPage 1 of 1",
   "timestamp": "2023-11-14T22:13:20Z",
-  "color": 3651071,
+  "color": 5023743,
   "footer": {
-    "text": "SkyFeed • live aviation data"
+    "text": "SkyFeed  •  Flight tracker"
   },
   "fields": [
     {
       "name": "1. 🟢 Home radar",
-      "value": "**Area** Palm Beach · **Status** healthy\n**Aircraft** 3",
+      "value": "**Area** Oklahoma City · **Status** healthy\n**Aircraft** 3",
       "inline": false
     }
   ]

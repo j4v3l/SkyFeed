@@ -82,7 +82,7 @@ func TestStatusSummarizesCommunityFeederHealthWithoutPrivateIDs(t *testing.T) {
 	}}
 	embed := StatusWithUnits(snapshot, time.Hour, now, false, domain.UnitsAviation)
 	values := embedFieldValues(embed)
-	for _, expected := range []string{"1 healthy", "1 attention", "1 paused", "Palm Beach ×2"} {
+	for _, expected := range []string{"1 healthy", "1 needs attention", "1 paused", "Palm Beach ×2"} {
 		if !strings.Contains(values, expected) {
 			t.Fatalf("community status missing %q: %q", expected, values)
 		}
@@ -146,7 +146,7 @@ func TestFlightLeadersIsResponsiveProviderAwareAndUnitAware(t *testing.T) {
 	}
 	leaders := report.SelectLiveLeaders(snapshot, now)
 	aviation := FlightLeaders(snapshot, leaders, domain.UnitsAviation, now)
-	if aviation.Title != "SkyFeed • Live flight leaders" || len(aviation.Fields) != 4 {
+	if aviation.Title != "SkyFeed • Live flight leaders" || len(aviation.Fields) != 2 {
 		t.Fatalf("unexpected leader card: %#v", aviation)
 	}
 	for _, field := range aviation.Fields {
@@ -448,12 +448,12 @@ func TestAircraftRendersBothUnitSystemsAndTrends(t *testing.T) {
 	aircraft := domain.Aircraft{ICAO: "ABC123", HasDistance: true, DistanceNM: 10, BearingDegrees: 45, HasAltitude: true, AltitudeFeet: 10_000, HasGroundSpeed: true, GroundSpeedKts: 100, HasVerticalRate: true, VerticalRateFPM: -500}
 	aviation := embedFieldValues(AircraftSummary(aircraft, nil, domain.UnitsAviation, now))
 	metric := embedFieldValues(AircraftSummary(aircraft, nil, domain.UnitsMetric, now))
-	for _, expected := range []string{"NE", "10.0 NM", "10,000 ft", "100 kt", "↓ -500 ft/min"} {
+	for _, expected := range []string{"NE", "10.0 NM", "10,000 ft", "100 kt", "↓ 500 ft/min"} {
 		if !strings.Contains(aviation, expected) {
 			t.Fatalf("aviation %q missing %q", aviation, expected)
 		}
 	}
-	for _, expected := range []string{"18.5 km", "3,048 m", "185 km/h", "↓ -2.5 m/s"} {
+	for _, expected := range []string{"18.5 km", "3,048 m", "185 km/h", "↓ 2.5 m/s"} {
 		if !strings.Contains(metric, expected) {
 			t.Fatalf("metric %q missing %q", metric, expected)
 		}
@@ -476,14 +476,14 @@ func TestListFooterUsesActualLiveProvider(t *testing.T) {
 func TestAirportAirlineAndReportRespectMetricUnits(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	airport := AirportWithWeatherViewAndUnits(domain.Airport{ICAO: "KJFK", HasElevation: true, ElevationFeet: 1000}, WeatherView{}, false, now, domain.UnitsMetric)
-	if got := fieldMap(airport)["At a glance"]; !strings.Contains(got, "elevation 305 m") {
+	if got := airport.Description; !strings.Contains(got, "Elevation 305 m") {
 		t.Fatalf("metric airport elevation = %q", got)
 	}
 
 	airline := AirlineWithUnits(domain.Airline{ICAO: "SKY"}, []domain.Aircraft{{
 		ICAO: "ABC123", Provider: domain.ProviderReadsb, HasDistance: true, DistanceNM: 10,
 	}}, now, domain.UnitsMetric)
-	if got := fieldMap(airline)["1. ABC123"]; !strings.Contains(got, "18.5 km") {
+	if got := airline.Fields[0].Name; !strings.Contains(got, "ABC123") || !strings.Contains(got, "18.5 km") {
 		t.Fatalf("metric airline row = %q", got)
 	}
 
@@ -572,7 +572,7 @@ func TestAirportDashboardExplainsReplacementWeatherStation(t *testing.T) {
 		ObservedAt: now.Add(-7 * time.Minute),
 	}, domain.AirportActivity{}, "", now, domain.UnitsAviation)
 	values := embedFieldValues(embed)
-	for _, expected := range []string{"Observed at", "KDJT", "KPBI", "renamed/replacement station", "observed 7m0s ago"} {
+	for _, expected := range []string{"Observed at", "KDJT", "KPBI", "renamed/replacement station", "observed 7m ago"} {
 		if !strings.Contains(values, expected) {
 			t.Fatalf("weather summary missing %q: %s", expected, values)
 		}
