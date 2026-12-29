@@ -6,7 +6,7 @@ require (
 	github.com/disgoorg/disgo v0.20.0
 	github.com/disgoorg/omit v1.0.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	golang.org/x/sync v0.25.0
 	modernc.org/sqlite v1.64.0
 )
